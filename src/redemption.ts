@@ -76,8 +76,26 @@ export interface RedemptionStore<Extra = unknown> {
   /** Return `true` if the code has already been redeemed. */
   isRedeemed(id: string): Promise<boolean>;
 
-  /** Look up a redemption by code id. Returns `null` if not found. */
+  /**
+   * Typed hot-path read: look up a redemption and confirm it belongs to `schema`.
+   *
+   * Returns `null` if the code has not been redeemed or if the stored record
+   * belongs to a different schema. The match compares only `schema.id` against
+   * the stored `schemaID`, and the returned data is typed from the supplied
+   * schema, so pass a schema obtained from `SchemaStore` rather than one built
+   * ad hoc.
+   */
   getRedemption<T extends Schema>(id: string, schema: T): Promise<Redemption<T, Extra> | null>;
+
+  /**
+   * Untyped admin/support read: look up a redemption by id alone.
+   *
+   * Returns the stored record, including its `schemaID`, or `null` if the code
+   * has not been redeemed. This is the plain lookup that `getRedemption`
+   * guards with a schema check; use it when the schema is unknown, then resolve
+   * it with `SchemaStore.getByID`.
+   */
+  getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null>;
 }
 
 /**

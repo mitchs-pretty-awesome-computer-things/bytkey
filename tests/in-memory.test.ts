@@ -15,6 +15,13 @@ const testSchemaDef = {
 
 const testSchema = { ...testSchemaDef, id: getSchemaID(testSchemaDef) } as const;
 
+const otherSchemaDef = {
+  name: "coupon",
+  fields: [{ name: "percent", kind: "int", bits: 8 }],
+} as const satisfies SchemaDef;
+
+const otherSchema = { ...otherSchemaDef, id: getSchemaID(otherSchemaDef) } as const;
+
 describe("InMemorySchemaStore", () => {
   it("registers a schema and retrieves it by id", async () => {
     const { schemaStore } = await inMemoryConnector();
@@ -41,9 +48,8 @@ describe("InMemorySchemaStore", () => {
 
   it("returns null when looking up a missing schema id", async () => {
     const { schemaStore } = await inMemoryConnector();
-    const missing = getSchemaID({ name: "missing", fields: [] });
 
-    await expect(schemaStore.getByID(missing)).resolves.toBeNull();
+    await expect(schemaStore.getByID("unknown-schema-id")).resolves.toBeNull();
   });
 });
 
@@ -80,9 +86,9 @@ describe("InMemoryRedemptionStore", () => {
 
     await redemptionStore.redeem("code-3", testSchema, data);
 
-    await expect(redemptionStore.redeem("code-3", testSchema, data)).rejects.toThrow(
-      AlreadyRedeemedError,
-    );
+    const duplicate = redemptionStore.redeem("code-3", testSchema, data);
+    await expect(duplicate).rejects.toBeInstanceOf(AlreadyRedeemedError);
+    await expect(duplicate).rejects.toMatchObject({ id: "code-3" });
   });
 
   it("round-trips optional extra metadata through redemption", async () => {
@@ -96,12 +102,62 @@ describe("InMemoryRedemptionStore", () => {
 
     const lookedUp = await redemptionStore.getRedemption("code-4", testSchema);
     expect(lookedUp?.extra).toEqual(extra);
+
+    const byID = await redemptionStore.getRedemptionByID("code-4");
+    expect(byID?.extra).toEqual(extra);
   });
 
   it("returns null when looking up a missing redemption id", async () => {
     const { redemptionStore } = await inMemoryConnector();
 
     await expect(redemptionStore.getRedemption("missing", testSchema)).resolves.toBeNull();
+  });
+
+  it("returns null when the stored redemption belongs to a different schema", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const data = { amount: 5, claimed: false, tier: "bronze" as const };
+
+    await redemptionStore.redeem("code-5", testSchema, data);
+
+    await expect(redemptionStore.getRedemption("code-5", testSchema)).resolves.not.toBeNull();
+    await expect(redemptionStore.getRedemption("code-5", otherSchema)).resolves.toBeNull();
+    await expect(redemptionStore.isRedeemed("code-5")).resolves.toBe(true);
+  });
+
+  it("retrieves an untyped record by id without a schema", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const data = { amount: 9, claimed: true, tier: "silver" as const };
+
+    await redemptionStore.redeem("code-6", testSchema, data);
+
+    const record = await redemptionStore.getRedemptionByID("code-6");
+    expect(record?.id).toBe("code-6");
+    expect(record?.schemaID).toBe(testSchema.id);
+    expect(record?.data).toEqual(data);
+  });
+
+  it("returns null when looking up a missing redemption id without a schema", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+
+    await expect(redemptionStore.getRedemptionByID("missing")).resolves.toBeNull();
+  });
+
+  it("resolves the schema from a by-id record for support flows", async () => {
+    const { schemaStore, redemptionStore } = await inMemoryConnector({
+      schemas: [testSchemaDef],
+    });
+    const data = { amount: 2, claimed: false, tier: "gold" as const };
+
+    await redemptionStore.redeem("code-7", testSchema, data);
+
+    const record = await redemptionStore.getRedemptionByID("code-7");
+    if (record === null) {
+      throw new Error("expected a stored redemption");
+    }
+
+    const schema = await schemaStore.getByID(record.schemaID);
+    expect(schema?.id).toBe(testSchema.id);
+    expect(schema?.name).toBe(testSchema.name);
   });
 });
 
