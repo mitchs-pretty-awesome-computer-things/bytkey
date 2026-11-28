@@ -28,6 +28,8 @@ export {
   AbstractSchemaStore,
   AlreadyRedeemedError,
   type BytKeyConnector,
+  InvalidCodeError,
+  InvalidTagError,
   SchemaNotFoundError,
   StoreError,
 } from "./connector";

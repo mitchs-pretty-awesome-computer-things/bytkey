@@ -34,13 +34,16 @@ export class StoreError extends Error {
 /**
  * Thrown when a required schema cannot be found.
  *
- * The store lookup methods return `null` for missing schemas; this error is
- * intended for higher-level code that expects a schema to exist.
+ * `SchemaStore.getByID` returns `null` for missing schemas. This error is for
+ * core and admin paths that require a schema to proceed, such as decoding a
+ * code whose schema ID is not registered. Support flows that only inspect a
+ * stored record should call `getByID` and handle `null` themselves.
  */
 export class SchemaNotFoundError extends StoreError {
   constructor(
     message: string,
-    public readonly lookup: { readonly name: string } | { readonly id: string },
+    /** The schema ID that was not found. */
+    public readonly lookup: { readonly id: string },
     options?: ErrorOptions | undefined,
   ) {
     super(message, options);
@@ -59,6 +62,35 @@ export class AlreadyRedeemedError extends StoreError {
   ) {
     super(message, options);
     this.name = "AlreadyRedeemedError";
+  }
+}
+
+/**
+ * Thrown when a code fails structural validation before any authentication
+ * check.
+ *
+ * Raised by codec implementations for malformed input. The store contract does
+ * not define the code format, so the exact failures are codec-specific. Kept
+ * separate from {@link InvalidTagError} so callers can treat malformed input
+ * (likely a typo) differently from a failed MAC (likely forgery).
+ */
+export class InvalidCodeError extends StoreError {
+  constructor(message: string, options?: ErrorOptions | undefined) {
+    super(message, options);
+    this.name = "InvalidCodeError";
+  }
+}
+
+/**
+ * Thrown when a well-formed code fails its MAC check.
+ *
+ * Kept separate from {@link InvalidCodeError} so callers can track forged or
+ * tampered codes independently from malformed input.
+ */
+export class InvalidTagError extends StoreError {
+  constructor(message: string, options?: ErrorOptions | undefined) {
+    super(message, options);
+    this.name = "InvalidTagError";
   }
 }
 
@@ -201,6 +233,8 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
     schema: T,
   ): Promise<Redemption<T, Extra> | null>;
 
+  abstract getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null>;
+
   /**
    * Build a {@link Redemption} record with a store-generated timestamp.
    */
@@ -215,7 +249,7 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
       schemaID: schema.id,
       redeemedAt: new Date(),
       data,
-      extra,
+      ...(extra === undefined ? {} : { extra }),
     };
   }
 }

@@ -44,7 +44,11 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
  * In-memory implementation of {@link RedemptionStore}.
  *
  * Atomicity is guaranteed by single-threaded JavaScript and the fact that
- * {@link redeem} checks for an existing record before inserting.
+ * {@link redeem} checks for an existing record before inserting, with no
+ * `await` between the check and the insert.
+ *
+ * Reads return the stored records themselves rather than copies; callers must
+ * treat the returned records as immutable.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -60,7 +64,7 @@ export class InMemoryRedemptionStore<Extra = unknown>
     data: RedemptionData<T>,
     extra?: Extra,
   ): Promise<Redemption<T, Extra>> {
-    if (await this.isRedeemed(id)) {
+    if (this.#redemptions.has(id)) {
       throw new AlreadyRedeemedError(`Code ${id} has already been redeemed`, id);
     }
 
@@ -77,11 +81,15 @@ export class InMemoryRedemptionStore<Extra = unknown>
     id: string,
     schema: T,
   ): Promise<Redemption<T, Extra> | null> {
-    const redemption = this.#redemptions.get(id);
-    if (redemption === undefined || redemption.schemaID !== schema.id) {
+    const redemption = await this.getRedemptionByID(id);
+    if (redemption === null || redemption.schemaID !== schema.id) {
       return null;
     }
     return redemption as Redemption<T, Extra>;
+  }
+
+  async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
+    return this.#redemptions.get(id) ?? null;
   }
 
   async listRedemptions(): Promise<ReadonlyArray<Redemption<Schema, Extra>>> {
