@@ -57,7 +57,8 @@ export interface SchemaDef {
    * - field names are unique and match `[A-Za-z_][A-Za-z0-9_]*`;
    * - `int` fields have an integer bit width from 1 to 32;
    * - `bool` fields carry no extra metadata;
-   * - `enum` fields list at least two unique, non-empty values;
+   * - `enum` fields list at least two unique, non-blank values; whitespace-only
+   *   values are rejected;
    * - the total payload is at most 256 bits, where `int` contributes its bit
    *   width, `bool` contributes 1 bit, and `enum` contributes
    *   `ceil(log2(values.length))` bits.

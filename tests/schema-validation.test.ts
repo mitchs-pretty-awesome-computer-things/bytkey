@@ -190,6 +190,21 @@ describe("schema registration validation", () => {
     ).rejects.toThrow(StoreError);
   });
 
+  it.each([
+    { label: "empty and blank", values: ["", "   "] },
+    { label: "valid and blank", values: ["a", "   "] },
+    { label: "blank and valid", values: ["\t\n", "a"] },
+  ])("rejects enum values that are $label", async ({ values }) => {
+    const schemaStore = new InMemorySchemaStore();
+
+    await expect(
+      schemaStore.registerSchema({
+        name: "enum-blank-value",
+        fields: [{ name: "tier", kind: "enum", values }],
+      }),
+    ).rejects.toThrow(StoreError);
+  });
+
   it("rejects an unknown field kind", async () => {
     const schemaStore = new InMemorySchemaStore();
     const field = { name: "amount", kind: "float", bits: 8 } as unknown as DataField;

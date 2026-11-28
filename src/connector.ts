@@ -111,8 +111,8 @@ function validateField(field: DataField, schemaName: string, fieldNames: Set<str
 
       const seenValues = new Set<string>();
       for (const value of field.values) {
-        if (typeof value !== "string" || value.length === 0) {
-          throw new StoreError(`${label}: enum values must be non-empty strings`);
+        if (typeof value !== "string" || value.trim().length === 0) {
+          throw new StoreError(`${label}: enum values must be non-blank strings`);
         }
         if (seenValues.has(value)) {
           throw new StoreError(`${label}: enum values must be unique`);
