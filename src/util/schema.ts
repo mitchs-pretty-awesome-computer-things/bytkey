@@ -1,9 +1,10 @@
 /**
  * Schema id generation.
  *
- * A schema's id is derived deterministically from its definition so the same
- * schema always resolves to the same id. This makes schemas immutable by
- * design: changing the definition produces a new id.
+ * A schema's id is derived deterministically from its name and fields, so the
+ * same schema always resolves to the same id. The name is part of the identity:
+ * renaming a schema produces a new id. Changing the definition also produces a
+ * new id, so schemas are immutable by design.
  *
  * Fields are canonicalized alphabetically by name before hashing. Encoding and
  * decoding in BytKey core must use the same canonical order.
