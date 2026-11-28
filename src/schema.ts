@@ -63,7 +63,7 @@ export interface SchemaDef {
    *   `ceil(log2(values.length))` bits.
    *
    * Field order in the definition is not semantically significant: fields are
-   * canonicalized alphabetically by name for ID generation and encoding.
+   * canonicalized by name in code-unit order for ID generation and encoding.
    */
   readonly fields: ReadonlyArray<DataField>;
 }

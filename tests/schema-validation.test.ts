@@ -30,10 +30,37 @@ describe("schema registration validation", () => {
     await expect(schemaStore.getByID(getSchemaID(validSchema))).resolves.toMatchObject(validSchema);
   });
 
-  it("accepts a schema at the 256-bit payload limit", async () => {
+  it("returns null for an unregistered schema id", async () => {
     const schemaStore = new InMemorySchemaStore();
 
-    await schemaStore.registerSchema({ name: "full-width", fields: intFields(8, 32) });
+    await expect(schemaStore.getByID(getSchemaID(validSchema))).resolves.toBeNull();
+  });
+
+  it("does not persist a rejected schema", async () => {
+    const schemaStore = new InMemorySchemaStore();
+
+    await expect(
+      schemaStore.registerSchema({
+        name: "   ",
+        fields: [{ name: "amount", kind: "int", bits: 8 }],
+      }),
+    ).rejects.toThrow(StoreError);
+
+    await expect(schemaStore.listSchemas()).resolves.toHaveLength(0);
+  });
+
+  it("accepts a mixed schema at the 256-bit payload limit", async () => {
+    const schemaStore = new InMemorySchemaStore();
+
+    await schemaStore.registerSchema({
+      name: "full-width",
+      fields: [
+        ...intFields(7, 32),
+        { name: "amount", kind: "int", bits: 29 },
+        { name: "claimed", kind: "bool" },
+        { name: "tier", kind: "enum", values: ["bronze", "silver", "gold"] },
+      ],
+    });
 
     await expect(schemaStore.listSchemas()).resolves.toHaveLength(1);
   });
@@ -71,7 +98,7 @@ describe("schema registration validation", () => {
     ).rejects.toThrow(StoreError);
   });
 
-  it.each(["1amount", "am-ount", "am ount"])("rejects the field name %s", async (name) => {
+  it.each(["", "1amount", "am-ount", "am ount"])("rejects the field name %j", async (name) => {
     const schemaStore = new InMemorySchemaStore();
 
     await expect(
@@ -82,23 +109,40 @@ describe("schema registration validation", () => {
     ).rejects.toThrow(StoreError);
   });
 
-  it.each([0, 33, 1.5])("rejects int bits of %s", async (bits) => {
+  it.each(["_ok", "A"])("accepts the field name %s", async (name) => {
     const schemaStore = new InMemorySchemaStore();
 
-    await expect(
-      schemaStore.registerSchema({
-        name: "invalid-int-bits",
-        fields: [{ name: "amount", kind: "int", bits }],
-      }),
-    ).rejects.toThrow(StoreError);
+    await schemaStore.registerSchema({
+      name: "valid-field-name",
+      fields: [{ name, kind: "bool" }],
+    });
+
+    await expect(schemaStore.listSchemas()).resolves.toHaveLength(1);
   });
+
+  it.each([0, 33, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "8"])(
+    "rejects int bits of %s",
+    async (bits) => {
+      const schemaStore = new InMemorySchemaStore();
+
+      await expect(
+        schemaStore.registerSchema({
+          name: "invalid-int-bits",
+          fields: [{ name: "amount", kind: "int", bits }],
+        } as unknown as SchemaDef),
+      ).rejects.toThrow(StoreError);
+    },
+  );
 
   it("rejects bool fields with extra metadata", async () => {
     const schemaStore = new InMemorySchemaStore();
     const field = { name: "claimed", kind: "bool", bits: 1 } as unknown as DataField;
 
     await expect(
-      schemaStore.registerSchema({ name: "bool-extra", fields: [field] }),
+      schemaStore.registerSchema({
+        name: "extra-metadata",
+        fields: [field],
+      }),
     ).rejects.toThrow(StoreError);
   });
 
@@ -142,6 +186,18 @@ describe("schema registration validation", () => {
       schemaStore.registerSchema({
         name: "enum-empty-value",
         fields: [{ name: "tier", kind: "enum", values: ["", "gold"] }],
+      }),
+    ).rejects.toThrow(StoreError);
+  });
+
+  it("rejects an unknown field kind", async () => {
+    const schemaStore = new InMemorySchemaStore();
+    const field = { name: "amount", kind: "float", bits: 8 } as unknown as DataField;
+
+    await expect(
+      schemaStore.registerSchema({
+        name: "unknown-kind",
+        fields: [field],
       }),
     ).rejects.toThrow(StoreError);
   });

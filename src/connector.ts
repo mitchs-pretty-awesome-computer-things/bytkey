@@ -74,6 +74,8 @@ function getFieldBits(field: DataField): number {
       return 1;
     case "enum":
       return Math.ceil(Math.log2(field.values.length));
+    default:
+      throw new StoreError(`Unknown field kind "${String((field as { kind?: unknown }).kind)}"`);
   }
 }
 
@@ -119,6 +121,10 @@ function validateField(field: DataField, schemaName: string, fieldNames: Set<str
       }
       break;
     }
+    default:
+      throw new StoreError(
+        `${label}: unknown field kind "${String((field as { kind?: unknown }).kind)}"`,
+      );
   }
 }
 

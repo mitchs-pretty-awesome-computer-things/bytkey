@@ -6,7 +6,7 @@
  * renaming a schema produces a new id. Changing the definition also produces a
  * new id, so schemas are immutable by design.
  *
- * Fields are canonicalized alphabetically by name before hashing. Encoding and
+ * Fields are sorted by name in code-unit order before hashing. Encoding and
  * decoding in BytKey core must use the same canonical order.
  */
 
@@ -27,15 +27,25 @@ function canonicalizeField(field: DataField): DataField {
   }
 }
 
+function compareFieldName(a: DataField, b: DataField): number {
+  if (a.name < b.name) {
+    return -1;
+  }
+  if (a.name > b.name) {
+    return 1;
+  }
+  return 0;
+}
+
 /**
  * Build a canonical JSON representation of a schema definition.
  *
- * Fields are sorted alphabetically by name before serialization. The same set
- * of fields in any definition order produces the same canonical form and
+ * Fields are sorted by name in code-unit order before serialization. The same
+ * set of fields in any definition order produces the same canonical form and
  * therefore the same schema id.
  */
 function canonicalizeSchema(schema: SchemaDef): string {
-  const fields = schema.fields.toSorted((a, b) => a.name.localeCompare(b.name));
+  const fields = schema.fields.toSorted(compareFieldName);
   return JSON.stringify({
     name: schema.name,
     fields: fields.map(canonicalizeField),
