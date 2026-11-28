@@ -1,33 +1,34 @@
-## Agent skills
+# AGENTS.md
 
-### Issue tracker
+`@mpact/bytkey` enables code redemption without storing codes in advance.
 
-Issues live in GitHub Issues for `mitchs-pretty-awesome-computer-things/bytkey`; external PRs are not a triage surface. See `docs/agents/issue-tracker.md`.
+- **Self-contained signed codes** — a code carries its own payload and signature, so the server can verify it without a lookup table.
+- **Schema known in advance** — the decoded data shape comes from a registered schema, and its ID derives deterministically from the definition.
+- **Store only on redeem** — the server persists a record when a code is redeemed (to prevent replay), not when it is issued.
 
-### Triage labels
+## Source layout
 
-The five canonical roles map to the default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+- `src/schema.ts` — schema field types and the `SchemaStore` contract.
+- `src/redemption.ts` — redemption types and the `RedemptionStore` contract.
+- `src/connector.ts` — connector bundle and shared errors.
+- `src/util/` — shared helpers such as schema ID generation.
+- `src/connectors/` — reference store implementations (in-memory).
 
-### Domain docs
+## Development
 
-Single-context repo: read `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+[Bun](https://bun.sh) is the primary runtime for local development.
 
-### Code style
+```sh
+bun install
+bun run lint
+bun run fmt:check
+bun run typecheck
+bun run test
+bun run build
+```
 
-Project-specific TypeScript conventions (array syntax, discriminated union tags, etc.) live in `docs/code-style.md`. Read it before writing or reviewing code.
+## Code style
 
-### Pull request titles
-
-Use [Conventional Commits](https://www.conventionalcommits.org/) prefixes for pull request titles. We squash-merge, so the PR title becomes the final commit message. Common prefixes:
-
-- `feat:` — new feature or capability
-- `fix:` — bug fix
-- `docs:` — documentation-only changes
-- `style:` — formatting, missing semicolons, etc.; no code change
-- `refactor:` — code change that neither fixes a bug nor adds a feature
-- `perf:` — performance improvement
-- `test:` — adding or correcting tests
-- `chore:` — build process, dependency updates, or other tooling changes
-- `ci:` — continuous integration changes
-
-Keep the summary concise and in the imperative mood.
+- **Capitalize `ID` in identifiers** — write `schemaID`, `getByID`. A standalone variable named `id` stays lowercase.
+- **Array types** — prefer `Array<T>` and `ReadonlyArray<T>` over `T[]` and `readonly T[]`.
+- **Discriminated union tags** — use `kind` rather than `type` for the runtime tag that identifies what kind of value something is.
