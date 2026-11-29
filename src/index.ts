@@ -31,3 +31,5 @@ export {
 export { getSchemaID } from "./util/schema.ts";
 
 export { decode, encode, type DecodedCode, type EncodedCode } from "./codec.ts";
+
+export { mint, type Secret, verify, type VerifyOptions } from "./core.ts";

@@ -145,7 +145,16 @@ function validateField(field: DataField, schemaName: string, fieldNames: Set<str
   }
 }
 
-function validateSchemaDef(schemaDef: SchemaDef): void {
+/**
+ * Validate a user-provided schema definition against the registration rules.
+ *
+ * Shared with `./core.ts`, which validates raw definitions at entry. A
+ * {@link Schema} that came from a store has already been validated.
+ *
+ * Throws {@link StoreError} when the definition violates the rules documented
+ * on {@link SchemaDef}.
+ */
+export function validateSchemaDef(schemaDef: SchemaDef): void {
   if (schemaDef.name.trim().length === 0) {
     throw new StoreError("Schema name must not be blank");
   }

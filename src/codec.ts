@@ -16,7 +16,7 @@
  * never checks the tag, so it is a preview, not an authentication check. A code
  * decoded with the wrong schema either fails with {@link InvalidCodeError} when
  * its length cannot fit that schema, or yields different data. Treat decoded
- * data as untrusted until the authentication layer has verified the tag.
+ * data as untrusted until `verify` in `./core.ts` has checked the tag.
  */
 
 import { monotonicMULSID } from "@mpact/mulsid";
@@ -36,7 +36,9 @@ const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz
 const BASE = 62n;
 const ID_BITS = 60;
 const ID_LENGTH = 10;
-const TAG_BITS = 64;
+
+/** Width of the reserved tag region, in bits. */
+export const TAG_BITS = 64;
 
 /**
  * Result of {@link encode}.
@@ -61,6 +63,39 @@ export interface DecodedCode<T extends SchemaDef> {
 }
 
 /**
+ * A payload packed into a schema's bit layout.
+ */
+export interface PackedPayload {
+  /** Number of bits the payload occupies in the code. */
+  readonly payloadBits: number;
+
+  /** Packed field values. */
+  readonly payload: bigint;
+}
+
+/**
+ * The three parts of a code's bit stream, without its schema layout.
+ */
+export interface CodeFrame {
+  /** The MULSID embedded in the code. */
+  readonly id: string;
+
+  /** Packed field values. */
+  readonly payload: bigint;
+
+  /** The 64-bit tag. */
+  readonly tag: bigint;
+}
+
+/**
+ * A {@link CodeFrame} plus the payload width of the schema that read it.
+ */
+export interface ReadCodeFrame extends CodeFrame {
+  /** Number of payload bits the schema defines. */
+  readonly payloadBits: number;
+}
+
+/**
  * Defensive type narrowing, not schema validation.
  *
  * `decode` accepts a raw definition with no store involved, so a hand-built one
@@ -80,6 +115,11 @@ function assertKnownKinds(fields: ReadonlyArray<DataField>): void {
 
 function getPayloadBits(fields: ReadonlyArray<DataField>): number {
   return fields.reduce((total, field) => total + getFieldBits(field), 0);
+}
+
+function getCanonicalFields(schema: SchemaDef): ReadonlyArray<DataField> {
+  assertKnownKinds(schema.fields);
+  return canonicalizeFields(schema.fields);
 }
 
 function base62Width(bitCount: number): number {
@@ -197,6 +237,23 @@ function packPayload(
   return packed;
 }
 
+/**
+ * Pack schema data into its payload bit layout.
+ *
+ * Shared with the authentication layer in `./core.ts` so it reads and writes
+ * the same payload bits as {@link encode} and {@link decode}.
+ *
+ * Throws {@link InvalidCodeError} when the data cannot be represented.
+ */
+export function packData<T extends SchemaDef>(schema: T, data: RedemptionData<T>): PackedPayload {
+  const fields = getCanonicalFields(schema);
+
+  return {
+    payloadBits: getPayloadBits(fields),
+    payload: packPayload(fields, data as Readonly<Record<string, unknown>>),
+  };
+}
+
 function unpackFieldValue(field: DataField, value: number): number | boolean | string {
   switch (field.kind) {
     case "int":
@@ -246,43 +303,28 @@ function unpackPayload(
 }
 
 /**
- * Encode schema data into a self-contained code.
+ * Unpack payload bits into schema data.
  *
- * Fields are packed in canonical name order. The id is a fresh monotonic
- * MULSID and the 64-bit tag is zero; the authentication layer owns real tags.
+ * Shared with the authentication layer in `./core.ts`; callers must check the
+ * tag before treating the result as trusted.
  *
- * Throws {@link InvalidCodeError} when the data cannot be represented.
+ * Throws {@link InvalidCodeError} for values the schema cannot represent.
  */
-export function encode<T extends SchemaDef>(schema: T, data: RedemptionData<T>): EncodedCode {
-  assertKnownKinds(schema.fields);
-  const fields = canonicalizeFields(schema.fields);
-  const payloadBits = getPayloadBits(fields);
-  const payload = packPayload(fields, data as Readonly<Record<string, unknown>>);
-  const id = monotonicMULSID();
-
-  let packed = decodeBase62(id);
-  packed = (packed << BigInt(payloadBits)) | payload;
-  packed = (packed << BigInt(TAG_BITS)) | 0n;
-
-  return {
-    id,
-    code: encodeBase62(packed, base62Width(ID_BITS + payloadBits + TAG_BITS)),
-  };
+export function unpackData<T extends SchemaDef>(schema: T, payload: bigint): RedemptionData<T> {
+  const fields = getCanonicalFields(schema);
+  return unpackPayload(fields, payload) as unknown as RedemptionData<T>;
 }
 
 /**
- * Decode a code using its schema, without a secret or a store.
+ * Read a code's id, payload, tag, and payload width without checking the tag.
  *
- * Dashes and whitespace are ignored, so grouped codes decode like plain ones.
- * The tag is ignored: this is an unauthenticated preview. A code minted for a
- * different schema either fails with {@link InvalidCodeError} or decodes to
- * different data.
+ * Shared with the authentication layer in `./core.ts`, which owns the tag
+ * value. Dashes and whitespace are ignored like in {@link decode}.
  *
  * Throws {@link InvalidCodeError} for malformed input.
  */
-export function decode<T extends SchemaDef>(schema: T, code: string): DecodedCode<T> {
-  assertKnownKinds(schema.fields);
-  const fields = canonicalizeFields(schema.fields);
+export function readFrame<T extends SchemaDef>(schema: T, code: string): ReadCodeFrame {
+  const fields = getCanonicalFields(schema);
   const payloadBits = getPayloadBits(fields);
   const normalized = normalizeCode(code);
   const totalBits = ID_BITS + payloadBits + TAG_BITS;
@@ -300,11 +342,72 @@ export function decode<T extends SchemaDef>(schema: T, code: string): DecodedCod
   }
 
   const payloadMask = (1n << BigInt(payloadBits)) - 1n;
-  const payload = (packed >> BigInt(TAG_BITS)) & payloadMask;
-  const id = encodeBase62(packed >> BigInt(TAG_BITS + payloadBits), ID_LENGTH);
+  const tagMask = (1n << BigInt(TAG_BITS)) - 1n;
 
   return {
-    id,
-    data: unpackPayload(fields, payload) as unknown as RedemptionData<T>,
+    id: encodeBase62(packed >> BigInt(TAG_BITS + payloadBits), ID_LENGTH),
+    payloadBits,
+    payload: (packed >> BigInt(TAG_BITS)) & payloadMask,
+    tag: packed & tagMask,
   };
+}
+
+/**
+ * Write an id, payload, and tag into a code for the schema's layout.
+ *
+ * Shared with the authentication layer in `./core.ts`, which supplies the tag
+ * value. Throws {@link InvalidCodeError} when a part does not fit its region.
+ */
+export function writeFrame(schema: SchemaDef, frame: CodeFrame): string {
+  const payloadBits = getPayloadBits(getCanonicalFields(schema));
+
+  if (frame.id.length !== ID_LENGTH) {
+    throw new InvalidCodeError(`Code id must be ${ID_LENGTH} characters, got ${frame.id.length}`);
+  }
+
+  if (frame.payload < 0n || frame.payload >> BigInt(payloadBits) !== 0n) {
+    throw new InvalidCodeError(`Payload does not fit in ${payloadBits} bits`);
+  }
+
+  if (frame.tag < 0n || frame.tag >> BigInt(TAG_BITS) !== 0n) {
+    throw new InvalidCodeError(`Tag does not fit in ${TAG_BITS} bits`);
+  }
+
+  let packed = decodeBase62(frame.id);
+  packed = (packed << BigInt(payloadBits)) | frame.payload;
+  packed = (packed << BigInt(TAG_BITS)) | frame.tag;
+
+  return encodeBase62(packed, base62Width(ID_BITS + payloadBits + TAG_BITS));
+}
+
+/**
+ * Encode schema data into a self-contained code.
+ *
+ * Fields are packed in canonical name order. The id is a fresh monotonic
+ * MULSID and the 64-bit tag is zero; {@link mint} in `./core.ts` owns real
+ * tags.
+ *
+ * Throws {@link InvalidCodeError} when the data cannot be represented.
+ */
+export function encode<T extends SchemaDef>(schema: T, data: RedemptionData<T>): EncodedCode {
+  const { payload } = packData(schema, data);
+  const id = monotonicMULSID();
+
+  return { id, code: writeFrame(schema, { id, payload, tag: 0n }) };
+}
+
+/**
+ * Decode a code using its schema, without a secret or a store.
+ *
+ * Dashes and whitespace are ignored, so grouped codes decode like plain ones.
+ * The tag is ignored: this is an unauthenticated preview. A code minted for a
+ * different schema either fails with {@link InvalidCodeError} or decodes to
+ * different data.
+ *
+ * Throws {@link InvalidCodeError} for malformed input.
+ */
+export function decode<T extends SchemaDef>(schema: T, code: string): DecodedCode<T> {
+  const frame = readFrame(schema, code);
+
+  return { id: frame.id, data: unpackData(schema, frame.payload) };
 }
