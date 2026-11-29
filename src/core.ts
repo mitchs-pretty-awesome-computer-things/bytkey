@@ -132,11 +132,20 @@ function computeTag(
   return tag;
 }
 
-async function waitForFloor(startedAt: number, minDelayMs: number): Promise<void> {
-  const remaining = minDelayMs - (performance.now() - startedAt);
+/** Largest delay a numeric timer accepts; longer waits are split into chunks. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-  if (remaining > 0) {
-    await sleep(remaining);
+async function waitForFloor(startedAt: number, minDelayMs: number): Promise<void> {
+  const deadline = startedAt + minDelayMs;
+
+  for (;;) {
+    const remaining = deadline - performance.now();
+
+    if (remaining <= 0) {
+      return;
+    }
+
+    await sleep(Math.min(remaining, MAX_TIMER_DELAY_MS));
   }
 }
 

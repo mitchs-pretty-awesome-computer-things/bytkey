@@ -28,6 +28,18 @@ vi.mock("node:timers/promises", async (importOriginal) => {
   return { ...actual, setTimeout: vi.fn<typeof actual.setTimeout>(actual.setTimeout) };
 });
 
+const fakeClock = vi.hoisted(() => ({ offsetMs: 0 }));
+
+vi.mock("node:perf_hooks", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:perf_hooks")>();
+  return {
+    ...actual,
+    performance: {
+      now: () => actual.performance.now() + fakeClock.offsetMs,
+    } as unknown as typeof actual.performance,
+  };
+});
+
 vi.mock("@mpact/mulsid", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@mpact/mulsid")>();
   return {
@@ -244,9 +256,12 @@ describe("options", () => {
   it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
     "rejects the minDelayMs %s with RangeError",
     async (minDelayMs) => {
+      const sleepMock = vi.mocked(sleep);
+      sleepMock.mockClear();
       const code = mint(giftSchema, giftData, secret);
 
       await expect(verify(giftSchema, code, secret, { minDelayMs })).rejects.toThrow(RangeError);
+      expect(sleepMock).not.toHaveBeenCalled();
     },
   );
 });
@@ -275,6 +290,47 @@ describe("minDelayMs", () => {
     expect(successElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(tagElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(malformedElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+  });
+
+  it("never returns before a fractional floor", async () => {
+    const fractionalFloorMs = floorMs + 0.5;
+    const code = mint(giftSchema, giftData, secret);
+    const startedAt = performance.now();
+
+    await verify(giftSchema, code, secret, { minDelayMs: fractionalFloorMs });
+
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(
+      fractionalFloorMs - timerToleranceMs,
+    );
+  });
+
+  it("caps each sleep and rechecks the deadline above the timer limit", async () => {
+    const sleepMock = vi.mocked(sleep);
+    const originalSleep = sleepMock.getMockImplementation();
+    const largeFloorMs = 2_147_483_647 + 1_000;
+    const delays: Array<number> = [];
+
+    sleepMock.mockImplementation(((delay = 0) => {
+      delays.push(delay);
+      fakeClock.offsetMs += delay;
+      return Promise.resolve();
+    }) as typeof sleep);
+
+    try {
+      const code = mint(giftSchema, giftData, secret);
+
+      await verify(giftSchema, code, secret, { minDelayMs: largeFloorMs });
+    } finally {
+      fakeClock.offsetMs = 0;
+      if (originalSleep !== undefined) {
+        sleepMock.mockImplementation(originalSleep);
+      }
+    }
+
+    expect(delays).toHaveLength(2);
+    expect(delays[0]).toBe(2_147_483_647);
+    expect(delays[1]).toBeGreaterThan(900);
+    expect(delays.every((delay) => delay <= 2_147_483_647)).toBe(true);
   });
 
   it("does not wait by default", async () => {
