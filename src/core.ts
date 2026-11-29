@@ -20,7 +20,7 @@
  * input, {@link InvalidTagError} for a well-formed code with a bad tag, and
  * nothing else, so callers cannot use the failure shape as an oracle. An
  * invalid raw schema definition throws {@link StoreError} before the code is
- * read.
+ * read, and invalid options throw {@link RangeError}.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -63,8 +63,23 @@ export interface VerifyOptions {
    * The floor applies to success and both failure types, so a slow response
    * tells a caller nothing about whether a guess was close. Raise it when
    * remote timing could reveal a wrong tag from a malformed code.
+   *
+   * Must be a finite, non-negative number; {@link verify} throws
+   * {@link RangeError} otherwise.
    */
   readonly minDelayMs?: number;
+}
+
+function resolveMinDelay(minDelayMs: number | undefined): number {
+  if (minDelayMs === undefined) {
+    return 0;
+  }
+
+  if (!Number.isFinite(minDelayMs) || minDelayMs < 0) {
+    throw new RangeError("minDelayMs must be a finite, non-negative number");
+  }
+
+  return minDelayMs;
 }
 
 function normalizeSecret(secret: Secret): Uint8Array {
@@ -165,14 +180,17 @@ export function mint<T extends SchemaDef>(
  * {@link InvalidCodeError} for malformed input and {@link InvalidTagError} when
  * the code is well formed but its tag does not match the schema and secret.
  * When {@link VerifyOptions.minDelayMs} is set, the call always takes at least
- * that long.
+ * that long. An invalid value throws {@link RangeError} before the timer
+ * starts, so the floor does not apply to that throw. Passing `null` for
+ * `options` uses the defaults.
  */
 export async function verify<T extends SchemaDef>(
   schema: T,
   code: string,
   secret: Secret,
-  options: VerifyOptions = {},
+  options: VerifyOptions | null = {},
 ): Promise<DecodedCode<T>> {
+  const minDelayMs = resolveMinDelay(options?.minDelayMs);
   const startedAt = performance.now();
 
   try {
@@ -196,6 +214,6 @@ export async function verify<T extends SchemaDef>(
 
     return { id: frame.id, data: unpackData(schema, frame.payload) };
   } finally {
-    await waitForFloor(startedAt, options.minDelayMs ?? 0);
+    await waitForFloor(startedAt, minDelayMs);
   }
 }
