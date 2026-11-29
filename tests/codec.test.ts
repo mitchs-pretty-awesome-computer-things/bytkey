@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { decodeTimestamp } from "@mpact/mulsid";
 import { decode, encode, InvalidCodeError } from "../src/index.ts";
 import type { DataField, SchemaDef } from "../src/schema.ts";
 
@@ -170,6 +171,39 @@ describe("tag handling", () => {
 
     expect(tampered).not.toBe(code);
     expect(decode(mixedSchema, tampered)).toEqual({ id, data });
+  });
+});
+
+describe("base62 alphabet", () => {
+  // The codec keeps its own copy of MULSID's base62 alphabet, and a round-trip
+  // cannot catch drift: parsing and re-encoding stay inverse under any order.
+  // These cases read every one of the 62 digits on both sides, MULSID through
+  // decodeTimestamp and the codec through decode, so a reorder fails here.
+  const knownIDs: ReadonlyArray<readonly [string, number]> = [
+    ["0123456780", 7743901356],
+    ["9ABCDEFGH0", 4259145748527],
+    ["IJKLMNOPQ0", 8510547595698],
+    ["RSTUVWXYZ0", 12761949442878],
+    ["abcdefghi0", 17013351290049],
+    ["jklmnopqr0", 21264753137220],
+    ["stuvwxyz00", 25516154984391],
+  ];
+
+  const knownCodes: ReadonlyArray<readonly [string, string, boolean]> = [
+    ["00123456789ABCDEFGHIJ", "001SL0IuzA", true],
+    ["0KLMNOPQRSTUVWXYZabcd", "0Sh5f0aGfR", false],
+    ["0efghijklmnopqrstuvwx", "0vMiz0rcLi", false],
+    ["0yz000000000000000000", "1O0vOtVLes", true],
+  ];
+
+  it("matches the MULSID digit order", () => {
+    for (const [id, timestamp] of knownIDs) {
+      expect(decodeTimestamp(id)).toBe(timestamp);
+    }
+
+    for (const [code, id, enabled] of knownCodes) {
+      expect(decode(boolSchema, code)).toEqual({ id, data: { enabled } });
+    }
   });
 });
 
