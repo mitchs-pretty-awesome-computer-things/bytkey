@@ -231,7 +231,14 @@ function unpackPayload(
     const bits = getFieldBits(field);
     const mask = (1n << BigInt(bits)) - 1n;
 
-    data[field.name] = unpackFieldValue(field, Number(remaining & mask));
+    // Own-property definition, because a field named "__proto__" would hit the
+    // inherited setter on a plain object and silently vanish.
+    Object.defineProperty(data, field.name, {
+      value: unpackFieldValue(field, Number(remaining & mask)),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     remaining >>= BigInt(bits);
   }
 

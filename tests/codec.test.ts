@@ -117,6 +117,20 @@ describe("codec round-trip", () => {
     expect(decode(reversed, encoded.code)).toEqual({ id: encoded.id, data });
   });
 
+  it("round-trips a field named __proto__", () => {
+    const protoSchema = {
+      name: "proto-field",
+      fields: [{ name: "__proto__", kind: "bool" }],
+    } as const satisfies SchemaDef;
+    const data = Object.fromEntries([["__proto__", true]]) as { readonly __proto__: boolean };
+
+    const encoded = encode(protoSchema, data);
+    const decoded = decode(protoSchema, encoded.code);
+
+    expect(decoded.data).toEqual(data);
+    expect(Object.hasOwn(decoded.data, "__proto__")).toBe(true);
+  });
+
   it("decodes dashed, grouped, and whitespace-padded codes identically", () => {
     const data = { tier: "gold", amount: 100, claimed: true, store: 9 } as const;
     const { code, id } = encode(mixedSchema, data);

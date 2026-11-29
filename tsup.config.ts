@@ -12,6 +12,10 @@ const config: TsupConfig = defineConfig({
   dts: true,
   clean: true,
   sourcemap: true,
+  // Vendored only until upstream mulsid#6 ships Node-compatible ESM: its
+  // extensionless dist fails with ERR_MODULE_NOT_FOUND under native Node.
+  // Removal is tracked in a bytkey follow-up issue.
+  noExternal: ["@mpact/mulsid"],
 });
 
 export default config;
