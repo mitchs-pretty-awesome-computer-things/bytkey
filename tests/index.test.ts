@@ -1,18 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   AlreadyRedeemedError,
-  BYTKEY_VERSION,
   InvalidCodeError,
   InvalidTagError,
   SchemaNotFoundError,
   StoreError,
-} from "../src/index";
+} from "../src/index.ts";
 
 describe("bytkey entrypoint", () => {
-  it("imports without errors", () => {
-    expect(BYTKEY_VERSION).toBe("0.0.1");
-  });
-
   it("exports distinct malformed-code and failed-tag errors", () => {
     const codeError = new InvalidCodeError("malformed code");
     const tagError = new InvalidTagError("tag mismatch");

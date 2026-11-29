@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { AlreadyRedeemedError } from "../src/connector";
-import { inMemoryConnector } from "../src/connectors/in-memory";
-import { getSchemaID } from "../src/index";
-import type { SchemaDef } from "../src/schema";
+import { AlreadyRedeemedError } from "../src/connector.ts";
+import { inMemoryConnector } from "../src/connectors/in-memory.ts";
+import { getSchemaID } from "../src/index.ts";
+import type { SchemaDef } from "../src/schema.ts";
 
 const testSchemaDef = {
   name: "reward",

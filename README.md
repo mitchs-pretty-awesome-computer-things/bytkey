@@ -19,14 +19,6 @@ npm install @mpact/bytkey
 bun add @mpact/bytkey
 ```
 
-## Usage
-
-```ts
-import { BYTKEY_VERSION } from "@mpact/bytkey";
-
-console.log(`bytkey ${BYTKEY_VERSION}`);
-```
-
 ## Development
 
 [Bun](https://bun.sh) is the primary runtime for local development.

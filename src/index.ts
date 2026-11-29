@@ -1,9 +1,3 @@
-/**
- * Placeholder version export so the package entrypoint is importable
- * while the full `BytKey` API is being implemented.
- */
-export const BYTKEY_VERSION: string = "0.0.1";
-
 export type {
   BoolField,
   DataField,
@@ -13,7 +7,7 @@ export type {
   SchemaDef,
   SchemaStore,
   QueryableSchemaStore,
-} from "./schema";
+} from "./schema.ts";
 
 export type {
   FieldValue,
@@ -21,7 +15,7 @@ export type {
   Redemption,
   RedemptionData,
   RedemptionStore,
-} from "./redemption";
+} from "./redemption.ts";
 
 export {
   AbstractRedemptionStore,
@@ -32,6 +26,8 @@ export {
   InvalidTagError,
   SchemaNotFoundError,
   StoreError,
-} from "./connector";
+} from "./connector.ts";
 
-export { getSchemaID } from "./util/schema";
+export { getSchemaID } from "./util/schema.ts";
+
+export { decode, encode, type DecodedCode, type EncodedCode } from "./codec.ts";
