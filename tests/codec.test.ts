@@ -33,6 +33,8 @@ const mixedSchema = {
 
 const codeAlphabet = /^[0-9A-Za-z]+$/;
 
+const sampleTiers: ReadonlyArray<"bronze" | "silver" | "gold"> = ["bronze", "silver", "gold"];
+
 describe("codec round-trip", () => {
   it("round-trips an int-only schema at its boundary values", () => {
     const data = { first: 255, second: 65535, third: 4294967295 };
@@ -55,7 +57,7 @@ describe("codec round-trip", () => {
     expect(decoded.data).toEqual({ enabled: true });
   });
 
-  it.each(["bronze", "silver", "gold"])("round-trips the enum value %s", (tier) => {
+  it.each(sampleTiers)("round-trips the enum value %s", (tier) => {
     const encoded = encode(enumSchema, { tier });
     const decoded = decode(enumSchema, encoded.code);
 
@@ -63,7 +65,7 @@ describe("codec round-trip", () => {
   });
 
   it("round-trips a mixed schema", () => {
-    const data = { tier: "platinum", amount: 4242, claimed: false, store: 7 };
+    const data = { tier: "platinum", amount: 4242, claimed: false, store: 7 } as const;
 
     const encoded = encode(mixedSchema, data);
     const decoded = decode(mixedSchema, encoded.code);
@@ -108,14 +110,14 @@ describe("codec round-trip", () => {
       name: mixedSchema.name,
       fields: mixedSchema.fields.toReversed(),
     } as const satisfies SchemaDef;
-    const data = { tier: "silver", amount: 12, claimed: true, store: 3 };
+    const data = { tier: "silver", amount: 12, claimed: true, store: 3 } as const;
     const encoded = encode(mixedSchema, data);
 
     expect(decode(reversed, encoded.code)).toEqual({ id: encoded.id, data });
   });
 
   it("decodes dashed, grouped, and whitespace-padded codes identically", () => {
-    const data = { tier: "gold", amount: 100, claimed: true, store: 9 };
+    const data = { tier: "gold", amount: 100, claimed: true, store: 9 } as const;
     const { code, id } = encode(mixedSchema, data);
     const grouped = code.match(/.{1,4}/g)?.join("-") ?? code;
     const padded = `  ${grouped}\n\t`;
@@ -157,6 +159,17 @@ describe("decode with the wrong schema", () => {
     const { code } = encode(original, data);
 
     expect(decode(other, code).data).not.toEqual(data);
+  });
+});
+
+describe("tag handling", () => {
+  it("ignores the tag when decoding", () => {
+    const data = { tier: "gold", amount: 100, claimed: true, store: 9 } as const;
+    const { code, id } = encode(mixedSchema, data);
+    const tampered = raiseLowDigits(code);
+
+    expect(tampered).not.toBe(code);
+    expect(decode(mixedSchema, tampered)).toEqual({ id, data });
   });
 });
 
@@ -217,6 +230,17 @@ describe("encode validation", () => {
       } as never),
     ).toThrow(InvalidCodeError);
   });
+
+  it("rejects an unknown field kind with InvalidCodeError", () => {
+    const unknownKind = {
+      name: "unknown-kind",
+      fields: [{ name: "value", kind: "date" }],
+    } as unknown as SchemaDef;
+    const { code } = encode(boolSchema, { enabled: true });
+
+    expect(() => encode(unknownKind, { value: true } as never)).toThrow(InvalidCodeError);
+    expect(() => decode(unknownKind, code)).toThrow(InvalidCodeError);
+  });
 });
 
 describe("fuzz round-trip", () => {
@@ -236,6 +260,16 @@ describe("fuzz round-trip", () => {
     }
   });
 });
+
+/**
+ * Replace the lowest ten base62 digits, the region that holds the tag.
+ *
+ * Ten digits cover the low 60 bits and `encode` writes a zero tag into the low
+ * 64, so raising them cannot borrow into, or reorder, the id and payload bits.
+ */
+function raiseLowDigits(code: string): string {
+  return `${code.slice(0, -10)}${"z".repeat(10)}`;
+}
 
 function createRandom(seed: number): () => number {
   let state = seed >>> 0;

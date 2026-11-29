@@ -32,12 +32,13 @@
   },
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit --emitDeclarationOnly",
+    "typecheck": "tsc --noEmit",
     "lint": "oxlint --deny-warnings .",
     "lint:fix": "oxlint --fix .",
     "fmt": "oxfmt .",
     "fmt:check": "oxfmt --check .",
-    "test": "vitest",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {

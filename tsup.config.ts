@@ -1,6 +1,8 @@
 import { defineConfig } from "tsup";
 
-export default defineConfig({
+type TsupConfig = ReturnType<typeof defineConfig>;
+
+const config: TsupConfig = defineConfig({
   entry: ["src/index.ts", "src/connectors/in-memory.ts"],
   format: ["esm"],
   outDir: "dist",
@@ -11,3 +13,5 @@ export default defineConfig({
   clean: true,
   sourcemap: true,
 });
+
+export default config;

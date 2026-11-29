@@ -19,12 +19,19 @@
  * data as untrusted until the authentication layer has verified the tag.
  */
 
-import { decodeTimestamp, monotonicMULSID } from "@mpact/mulsid";
+import { monotonicMULSID } from "@mpact/mulsid";
 import { InvalidCodeError } from "./connector.ts";
 import type { RedemptionData } from "./redemption.ts";
 import type { DataField, SchemaDef } from "./schema.ts";
 import { canonicalizeFields, getFieldBits } from "./util/schema.ts";
 
+/**
+ * MULSID's base62 alphabet, in MULSID's digit order.
+ *
+ * @mpact/mulsid does not export its alphabet, so this copy must stay identical
+ * to the one in that package. A change in its order would silently break every
+ * embedded id.
+ */
 const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE = 62n;
 const ID_BITS = 60;
@@ -51,6 +58,24 @@ export interface DecodedCode<T extends SchemaDef> {
 
   /** Decoded field values, keyed by field name. */
   readonly data: RedemptionData<T>;
+}
+
+/**
+ * Defensive type narrowing, not schema validation.
+ *
+ * `decode` accepts a raw definition with no store involved, so a hand-built one
+ * must still fail with InvalidCodeError rather than leak a TypeError from
+ * getFieldBits. Schemas are otherwise assumed valid: registerSchema owns names,
+ * widths, enum values, and the total bit budget.
+ */
+function assertKnownKinds(fields: ReadonlyArray<DataField>): void {
+  for (const field of fields) {
+    if (field.kind !== "int" && field.kind !== "bool" && field.kind !== "enum") {
+      throw new InvalidCodeError(
+        `Field "${String((field as { readonly name?: unknown }).name)}" has an unknown kind`,
+      );
+    }
+  }
 }
 
 function getPayloadBits(fields: ReadonlyArray<DataField>): number {
@@ -102,10 +127,6 @@ function decodeBase62(text: string): bigint {
 }
 
 function normalizeCode(code: string): string {
-  if (typeof code !== "string") {
-    throw new InvalidCodeError("Code must be a string");
-  }
-
   const normalized = code.replace(/[-\s]/g, "");
   if (normalized.length === 0) {
     throw new InvalidCodeError("Code must not be empty");
@@ -114,21 +135,18 @@ function normalizeCode(code: string): string {
   return normalized;
 }
 
-function assertMULSID(id: string): void {
-  try {
-    decodeTimestamp(id);
-  } catch (error) {
-    throw new InvalidCodeError(`"${id}" is not a valid MULSID`, { cause: error });
-  }
-}
-
 function packFieldValue(field: DataField, value: unknown): bigint {
   switch (field.kind) {
     case "int": {
-      const limit = 2 ** field.bits;
-      if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value >= limit) {
+      const limit = 1n << BigInt(field.bits);
+      if (
+        typeof value !== "number" ||
+        !Number.isInteger(value) ||
+        value < 0 ||
+        BigInt(value) >= limit
+      ) {
         throw new InvalidCodeError(
-          `Field "${field.name}" must be an integer from 0 to ${limit - 1}`,
+          `Field "${field.name}" must be an integer from 0 to ${limit - 1n}`,
         );
       }
       return BigInt(value);
@@ -229,6 +247,7 @@ function unpackPayload(
  * Throws {@link InvalidCodeError} when the data cannot be represented.
  */
 export function encode<T extends SchemaDef>(schema: T, data: RedemptionData<T>): EncodedCode {
+  assertKnownKinds(schema.fields);
   const fields = canonicalizeFields(schema.fields);
   const payloadBits = getPayloadBits(fields);
   const payload = packPayload(fields, data as Readonly<Record<string, unknown>>);
@@ -255,6 +274,7 @@ export function encode<T extends SchemaDef>(schema: T, data: RedemptionData<T>):
  * Throws {@link InvalidCodeError} for malformed input.
  */
 export function decode<T extends SchemaDef>(schema: T, code: string): DecodedCode<T> {
+  assertKnownKinds(schema.fields);
   const fields = canonicalizeFields(schema.fields);
   const payloadBits = getPayloadBits(fields);
   const normalized = normalizeCode(code);
@@ -275,8 +295,6 @@ export function decode<T extends SchemaDef>(schema: T, code: string): DecodedCod
   const payloadMask = (1n << BigInt(payloadBits)) - 1n;
   const payload = (packed >> BigInt(TAG_BITS)) & payloadMask;
   const id = encodeBase62(packed >> BigInt(TAG_BITS + payloadBits), ID_LENGTH);
-
-  assertMULSID(id);
 
   return {
     id,
