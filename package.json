@@ -31,7 +31,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsup",
     "typecheck": "tsc --noEmit --emitDeclarationOnly",
     "lint": "oxlint --deny-warnings .",
     "lint:fix": "oxlint --fix .",
@@ -40,11 +40,16 @@
     "test": "vitest",
     "prepublishOnly": "bun run build"
   },
+  "dependencies": {
+    "@mpact/mulsid": "0.2.0"
+  },
   "devDependencies": {
     "@types/node": "26.1.1",
     "oxfmt": "0.58.0",
     "oxlint": "1.73.0",
-    "typescript": "7.0.2",
+    "tsup": "9.0.0",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "typescript-7": "npm:typescript@7.0.2",
     "vitest": "4.1.9"
   },
   "engines": {

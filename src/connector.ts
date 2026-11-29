@@ -2,9 +2,9 @@
  * Connector bundle and shared error types for the BytKey store abstraction.
  */
 
-import type { Redemption, RedemptionData, RedemptionStore } from "./redemption";
-import type { DataField, Schema, SchemaDef, SchemaStore } from "./schema";
-import { getSchemaID } from "./util/schema";
+import type { Redemption, RedemptionData, RedemptionStore } from "./redemption.ts";
+import type { DataField, Schema, SchemaDef, SchemaStore } from "./schema.ts";
+import { getFieldBits, getSchemaID, MAX_INT_BITS, MAX_SCHEMA_BITS } from "./util/schema.ts";
 
 /**
  * A connector bundles the schema and redemption stores used by BytKey core.
@@ -95,21 +95,6 @@ export class InvalidTagError extends StoreError {
 }
 
 const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MAX_SCHEMA_BITS = 256;
-const MAX_INT_BITS = 32;
-
-function getFieldBits(field: DataField): number {
-  switch (field.kind) {
-    case "int":
-      return field.bits;
-    case "bool":
-      return 1;
-    case "enum":
-      return Math.ceil(Math.log2(field.values.length));
-    default:
-      throw new StoreError(`Unknown field kind "${String((field as { kind?: unknown }).kind)}"`);
-  }
-}
 
 function validateField(field: DataField, schemaName: string, fieldNames: Set<string>): void {
   const label = `Schema "${schemaName}" field "${field.name}"`;

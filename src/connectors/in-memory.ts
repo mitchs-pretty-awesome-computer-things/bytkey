@@ -10,9 +10,9 @@ import {
   AbstractSchemaStore,
   AlreadyRedeemedError,
   type BytKeyConnector,
-} from "../connector";
-import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../redemption";
-import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema";
+} from "../connector.ts";
+import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../redemption.ts";
+import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
 
 /**
  * In-memory implementation of {@link SchemaStore}.

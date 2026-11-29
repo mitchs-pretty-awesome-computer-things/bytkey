@@ -6,7 +6,7 @@ import {
   InvalidTagError,
   SchemaNotFoundError,
   StoreError,
-} from "../src/index";
+} from "../src/index.ts";
 
 describe("bytkey entrypoint", () => {
   it("imports without errors", () => {

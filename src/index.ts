@@ -13,7 +13,7 @@ export type {
   SchemaDef,
   SchemaStore,
   QueryableSchemaStore,
-} from "./schema";
+} from "./schema.ts";
 
 export type {
   FieldValue,
@@ -21,7 +21,7 @@ export type {
   Redemption,
   RedemptionData,
   RedemptionStore,
-} from "./redemption";
+} from "./redemption.ts";
 
 export {
   AbstractRedemptionStore,
@@ -32,6 +32,8 @@ export {
   InvalidTagError,
   SchemaNotFoundError,
   StoreError,
-} from "./connector";
+} from "./connector.ts";
 
-export { getSchemaID } from "./util/schema";
+export { getSchemaID } from "./util/schema.ts";
+
+export { decode, encode, type DecodedCode, type EncodedCode } from "./codec.ts";
