@@ -8,9 +8,9 @@
 import {
   AbstractRedemptionStore,
   AbstractSchemaStore,
-  AlreadyRedeemedError,
   type BytKeyConnector,
 } from "../connector.ts";
+import { AlreadyRedeemedError } from "../errors.ts";
 import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
 
@@ -43,9 +43,11 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
 /**
  * In-memory implementation of {@link RedemptionStore}.
  *
- * Atomicity is guaranteed by single-threaded JavaScript and the fact that
- * {@link redeem} checks for an existing record before inserting, with no
- * `await` between the check and the insert.
+ * Atomicity holds for this process only: JavaScript is single-threaded, and
+ * {@link persistRedemption} checks for an existing record and inserts it with
+ * no `await` between the check and the insert. A multi-process or distributed
+ * deployment needs a backend whose insert is atomic, such as a primary key or
+ * `UNIQUE` constraint on the code id.
  *
  * Reads return the stored records themselves rather than copies; callers must
  * treat the returned records as immutable.
@@ -58,9 +60,9 @@ export class InMemoryRedemptionStore<Extra = unknown>
 {
   readonly #redemptions = new Map<string, Redemption<Schema, Extra>>();
 
-  async redeem<T extends Schema>(
+  protected async persistRedemption<T extends SchemaDef>(
     id: string,
-    schema: T,
+    schemaID: string,
     data: RedemptionData<T>,
     extra?: Extra,
   ): Promise<Redemption<T, Extra>> {
@@ -68,7 +70,7 @@ export class InMemoryRedemptionStore<Extra = unknown>
       throw new AlreadyRedeemedError(`Code ${id} has already been redeemed`, id);
     }
 
-    const redemption = this.makeRedemption(id, schema, data, extra);
+    const redemption = this.makeRedemption(id, schemaID, data, extra);
     this.#redemptions.set(id, redemption);
     return redemption;
   }

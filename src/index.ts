@@ -12,21 +12,21 @@ export type {
 export type {
   FieldValue,
   QueryableRedemptionStore,
+  RedeemOptions,
   Redemption,
   RedemptionData,
   RedemptionStore,
 } from "./redemption.ts";
 
 export {
-  AbstractRedemptionStore,
-  AbstractSchemaStore,
   AlreadyRedeemedError,
-  type BytKeyConnector,
   InvalidCodeError,
   InvalidTagError,
   SchemaNotFoundError,
   StoreError,
-} from "./connector.ts";
+} from "./errors.ts";
+
+export { AbstractRedemptionStore, AbstractSchemaStore, type BytKeyConnector } from "./connector.ts";
 
 export { getSchemaID } from "./util/schema.ts";
 

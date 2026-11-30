@@ -1,10 +1,12 @@
 /**
  * Core redemption types and the {@link RedemptionStore} contract.
  *
- * Encoding/decoding logic lives in BytKey core, outside the store abstraction.
- * The store only owns atomic persistence and lookup of redemption records.
+ * Encoding/decoding and tag verification live in BytKey core. The store owns
+ * the verified redeem path: it authenticates the code, then atomically persists
+ * and looks up redemption records.
  */
 
+import type { Secret } from "./core.ts";
 import type { BoolField, DataField, EnumField, IntField, Schema, SchemaDef } from "./schema.ts";
 
 /**
@@ -34,7 +36,7 @@ export type RedemptionData<T extends SchemaDef> = {
  * store generates the timestamp at the moment the redemption succeeds.
  * Connectors may store richer metadata via the optional `extra` payload.
  */
-export interface Redemption<T extends Schema, Extra = unknown> {
+export interface Redemption<T extends SchemaDef, Extra = unknown> {
   /** The unique code id that was redeemed. */
   readonly id: string;
 
@@ -52,6 +54,25 @@ export interface Redemption<T extends Schema, Extra = unknown> {
 }
 
 /**
+ * Options for {@link RedemptionStore.redeem}.
+ */
+export interface RedeemOptions {
+  /**
+   * Minimum wall-clock time a redeem call takes, in milliseconds. Defaults to
+   * 0.
+   *
+   * The floor covers the whole path: verification, persistence, and every
+   * failure, so a slow response tells a caller nothing about which path was
+   * taken. It is an oracle defense, not a throttle: use it for remote callers,
+   * not for concurrency control.
+   *
+   * Must be a finite, non-negative number; {@link RedemptionStore.redeem}
+   * throws {@link RangeError} otherwise.
+   */
+  readonly minDelayMs?: number;
+}
+
+/**
  * Minimal contract for atomically redeeming codes and retrieving records.
  *
  * Every redemption is associated with the schema that defines its data shape.
@@ -61,16 +82,26 @@ export interface Redemption<T extends Schema, Extra = unknown> {
  */
 export interface RedemptionStore<Extra = unknown> {
   /**
-   * Atomically redeem a code.
+   * Verify a code and atomically redeem it.
    *
-   * Stores a {@link Redemption} record with a store-generated timestamp and
-   * returns it. If `id` has already been redeemed, the call rejects.
+   * Authenticity is checked before anything is written. A malformed code
+   * throws {@link InvalidCodeError}; a well-formed code with a bad tag, the
+   * wrong secret, or a different schema throws {@link InvalidTagError}. Neither
+   * writes a record.
+   *
+   * A verified code is persisted once and returned with a store-generated
+   * timestamp. Redeeming the same id again rejects, leaving the first record
+   * untouched.
+   *
+   * `schema` accepts a registered {@link Schema} or a raw {@link SchemaDef},
+   * like `verify`. Passing `null` for `opts` uses the defaults.
    */
-  redeem<T extends Schema>(
-    id: string,
+  redeem<T extends SchemaDef>(
     schema: T,
-    data: RedemptionData<T>,
+    code: string,
+    secret: Secret,
     extra?: Extra,
+    opts?: RedeemOptions | null,
   ): Promise<Redemption<T, Extra>>;
 
   /** Return `true` if the code has already been redeemed. */

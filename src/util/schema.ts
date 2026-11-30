@@ -1,5 +1,5 @@
 /**
- * Schema id generation.
+ * Schema ids and definition validation.
  *
  * A schema's id is derived deterministically from its name and fields, so the
  * same schema always resolves to the same id. The name is part of the identity:
@@ -12,7 +12,8 @@
  */
 
 import { createHash } from "node:crypto";
-import type { DataField, SchemaDef } from "../schema.ts";
+import { StoreError } from "../errors.ts";
+import type { DataField, Schema, SchemaDef } from "../schema.ts";
 
 /** Maximum total payload width for a schema, in bits. */
 export const MAX_SCHEMA_BITS = 256;
@@ -99,4 +100,105 @@ export function getSchemaID(schema: SchemaDef): string {
   const canonical = canonicalizeSchema(schema);
   const hash = createHash("sha256").update(canonical).digest("hex");
   return hash.slice(0, 32);
+}
+
+/**
+ * Resolve the id of a definition or a stored schema.
+ *
+ * A raw {@link SchemaDef} is validated first and then hashed. A {@link Schema}
+ * from a store is trusted, because registration already validated it.
+ *
+ * Throws {@link StoreError} when a raw definition violates the rules documented
+ * on {@link SchemaDef}.
+ */
+export function resolveSchemaID(schema: SchemaDef | Schema): string {
+  if (typeof (schema as Schema).id === "string") {
+    return (schema as Schema).id;
+  }
+
+  validateSchemaDef(schema);
+  return getSchemaID(schema);
+}
+
+const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function validateField(field: DataField, schemaName: string, fieldNames: Set<string>): void {
+  const label = `Schema "${schemaName}" field "${field.name}"`;
+
+  if (!FIELD_NAME_PATTERN.test(field.name)) {
+    throw new StoreError(`${label}: field name must match ${FIELD_NAME_PATTERN.source}`);
+  }
+
+  if (fieldNames.has(field.name)) {
+    throw new StoreError(`${label}: duplicate field name`);
+  }
+  fieldNames.add(field.name);
+
+  switch (field.kind) {
+    case "int":
+      if (!Number.isInteger(field.bits) || field.bits < 1 || field.bits > MAX_INT_BITS) {
+        throw new StoreError(`${label}: int bits must be an integer from 1 to ${MAX_INT_BITS}`);
+      }
+      break;
+    case "bool": {
+      const extras = Object.keys(field).filter((key) => key !== "kind" && key !== "name");
+      if (extras.length > 0) {
+        throw new StoreError(`${label}: bool fields carry no extra metadata`);
+      }
+      break;
+    }
+    case "enum": {
+      if (field.values.length < 2) {
+        throw new StoreError(`${label}: enum requires at least two values`);
+      }
+
+      const seenValues = new Set<string>();
+      for (const value of field.values) {
+        if (typeof value !== "string" || value.trim().length === 0) {
+          throw new StoreError(`${label}: enum values must be non-blank strings`);
+        }
+        if (seenValues.has(value)) {
+          throw new StoreError(`${label}: enum values must be unique`);
+        }
+        seenValues.add(value);
+      }
+      break;
+    }
+    default:
+      throw new StoreError(
+        `${label}: unknown field kind "${String((field as { kind?: unknown }).kind)}"`,
+      );
+  }
+}
+
+/**
+ * Validate a user-provided schema definition against the registration rules.
+ *
+ * Shared with `./core.ts`, which validates raw definitions at entry. A
+ * {@link Schema} that came from a store has already been validated.
+ *
+ * Throws {@link StoreError} when the definition violates the rules documented
+ * on {@link SchemaDef}.
+ */
+export function validateSchemaDef(schemaDef: SchemaDef): void {
+  if (schemaDef.name.trim().length === 0) {
+    throw new StoreError("Schema name must not be blank");
+  }
+
+  if (schemaDef.fields.length === 0) {
+    throw new StoreError(`Schema "${schemaDef.name}" must define at least one field`);
+  }
+
+  const fieldNames = new Set<string>();
+  let totalBits = 0;
+  for (const field of schemaDef.fields) {
+    validateField(field, schemaDef.name, fieldNames);
+    totalBits += getFieldBits(field);
+  }
+
+  if (totalBits > MAX_SCHEMA_BITS) {
+    throw new StoreError(
+      `Schema "${schemaDef.name}" uses ${totalBits} payload bits; the maximum is ${MAX_SCHEMA_BITS}`,
+    );
+  }
 }

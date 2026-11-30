@@ -20,7 +20,7 @@
  */
 
 import { monotonicMULSID } from "@mpact/mulsid";
-import { InvalidCodeError } from "./connector.ts";
+import { InvalidCodeError } from "./errors.ts";
 import type { RedemptionData } from "./redemption.ts";
 import type { DataField, SchemaDef } from "./schema.ts";
 import { canonicalizeFields, getFieldBits } from "./util/schema.ts";

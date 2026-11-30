@@ -24,8 +24,6 @@
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { performance } from "node:perf_hooks";
-import { setTimeout as sleep } from "node:timers/promises";
 import { monotonicMULSID } from "@mpact/mulsid";
 import {
   type CodeFrame,
@@ -36,10 +34,11 @@ import {
   unpackData,
   writeFrame,
 } from "./codec.ts";
-import { InvalidTagError, validateSchemaDef } from "./connector.ts";
+import { InvalidTagError } from "./errors.ts";
 import type { RedemptionData } from "./redemption.ts";
-import type { Schema, SchemaDef } from "./schema.ts";
-import { getSchemaID } from "./util/schema.ts";
+import type { SchemaDef } from "./schema.ts";
+import { resolveSchemaID } from "./util/schema.ts";
+import { withMinDelay } from "./util/timing.ts";
 
 /** Number of tag bytes carried in a code. */
 const TAG_BYTES = TAG_BITS / 8;
@@ -70,33 +69,8 @@ export interface VerifyOptions {
   readonly minDelayMs?: number;
 }
 
-function resolveMinDelay(minDelayMs: number | undefined): number {
-  if (minDelayMs === undefined) {
-    return 0;
-  }
-
-  if (!Number.isFinite(minDelayMs) || minDelayMs < 0) {
-    throw new RangeError("minDelayMs must be a finite, non-negative number");
-  }
-
-  return minDelayMs;
-}
-
 function normalizeSecret(secret: Secret): Uint8Array {
   return typeof secret === "string" ? new TextEncoder().encode(secret) : secret;
-}
-
-function isSchema(schema: SchemaDef | Schema): schema is Schema {
-  return typeof (schema as Schema).id === "string";
-}
-
-function resolveSchemaID(schema: SchemaDef | Schema): string {
-  if (isSchema(schema)) {
-    return schema.id;
-  }
-
-  validateSchemaDef(schema);
-  return getSchemaID(schema);
 }
 
 function toFixedWidthBytes(value: bigint, bitCount: number): Uint8Array {
@@ -130,23 +104,6 @@ function computeTag(
   }
 
   return tag;
-}
-
-/** Largest delay a numeric timer accepts; longer waits are split into chunks. */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
-async function waitForFloor(startedAt: number, minDelayMs: number): Promise<void> {
-  const deadline = startedAt + minDelayMs;
-
-  for (;;) {
-    const remaining = deadline - performance.now();
-
-    if (remaining <= 0) {
-      return;
-    }
-
-    await sleep(Math.min(remaining, MAX_TIMER_DELAY_MS));
-  }
 }
 
 /**
@@ -199,30 +156,46 @@ export async function verify<T extends SchemaDef>(
   secret: Secret,
   options: VerifyOptions | null = {},
 ): Promise<DecodedCode<T>> {
-  const minDelayMs = resolveMinDelay(options?.minDelayMs);
-  const startedAt = performance.now();
-
-  try {
+  return withMinDelay(options?.minDelayMs, async () => {
     const schemaID = resolveSchemaID(schema);
-    const frame = readFrame(schema, code);
-    const expected = computeTag(
-      normalizeSecret(secret),
-      schemaID,
-      frame.id,
-      frame.payload,
-      frame.payloadBits,
-    );
-    const matches = timingSafeEqual(
-      toFixedWidthBytes(frame.tag, TAG_BITS),
-      toFixedWidthBytes(expected, TAG_BITS),
-    );
 
-    if (!matches) {
-      throw new InvalidTagError("Code tag does not match its schema and secret");
-    }
+    return verifyCode(schema, code, secret, schemaID);
+  });
+}
 
-    return { id: frame.id, data: unpackData(schema, frame.payload) };
-  } finally {
-    await waitForFloor(startedAt, minDelayMs);
+/**
+ * Check a code's tag and decode it, with no timing floor.
+ *
+ * Shared with the store redeem path, which needs one floor for the whole
+ * redemption instead of one per step: it resolves `schemaID` once and passes
+ * it in here. Callers that accept a raw {@link SchemaDef} must resolve the id
+ * first, because this trusts it.
+ *
+ * Throws {@link InvalidCodeError} for malformed input and {@link InvalidTagError}
+ * when the tag does not match.
+ */
+export function verifyCode<T extends SchemaDef>(
+  schema: T,
+  code: string,
+  secret: Secret,
+  schemaID: string,
+): DecodedCode<T> {
+  const frame = readFrame(schema, code);
+  const expected = computeTag(
+    normalizeSecret(secret),
+    schemaID,
+    frame.id,
+    frame.payload,
+    frame.payloadBits,
+  );
+  const matches = timingSafeEqual(
+    toFixedWidthBytes(frame.tag, TAG_BITS),
+    toFixedWidthBytes(expected, TAG_BITS),
+  );
+
+  if (!matches) {
+    throw new InvalidTagError("Code tag does not match its schema and secret");
   }
+
+  return { id: frame.id, data: unpackData(schema, frame.payload) };
 }
