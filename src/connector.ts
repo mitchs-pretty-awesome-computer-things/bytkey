@@ -116,10 +116,10 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
    * Typed read: look up a redemption and confirm it belongs to `schema`.
    *
    * Shared with every implementation, which only supplies the untyped
-   * {@link getRedemptionByID} lookup. The assertion below is sound under the
-   * store contract: the stored `schemaID` matched and `schema` is expected to
-   * be a store-returned {@link Schema}, so only a forged id outside that
-   * contract could make the stored data shape differ.
+   * `getRedemptionByID` lookup. The assertion below is sound under the store
+   * contract: the stored `schemaID` matched and `schema` is expected to be a
+   * store-returned {@link Schema}, so only a forged id outside that contract
+   * could make the stored data shape differ.
    */
   async getRedemption<T extends Schema>(
     id: string,

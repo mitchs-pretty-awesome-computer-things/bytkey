@@ -49,6 +49,11 @@ const otherSchemaDef = {
 
 const otherSchema = { ...otherSchemaDef, id: getSchemaID(otherSchemaDef) } as const;
 
+/**
+ * A function-valued extra payload, which structured cloning cannot copy.
+ */
+const uncloneableRun = (): number => 42;
+
 describe("InMemorySchemaStore", () => {
   it("registers a schema and retrieves it by id", async () => {
     const { schemaStore } = await inMemoryConnector();
@@ -218,6 +223,10 @@ describe("InMemoryRedemptionStore", () => {
     const record = await redemptionStore.redeem(testSchema, code, secret, extra);
 
     extra.note = "mutated after redeem";
+
+    expect(record.extra).not.toBe(extra);
+    expect(record.extra).toEqual({ note: "original" });
+
     if (record.extra !== undefined) {
       record.extra.note = "mutated through the record";
     }
@@ -227,6 +236,19 @@ describe("InMemoryRedemptionStore", () => {
     await expect(redemptionStore.getRedemptionByID(record.id)).resolves.toMatchObject({
       extra: { note: "original" },
     });
+  });
+
+  it("shares extra payloads that cannot be cloned", async () => {
+    const { redemptionStore } = await inMemoryConnector<{ readonly run: () => number }>();
+    const extra = { run: uncloneableRun };
+    const code = mint(testSchema, testData, secret);
+
+    const record = await redemptionStore.redeem(testSchema, code, secret, extra);
+
+    expect(record.extra?.run()).toBe(42);
+
+    const reread = await redemptionStore.getRedemptionByID(record.id);
+    expect(reread?.extra).toBe(extra);
   });
 
   it("rejects a code with the wrong secret with InvalidTagError and writes nothing", async () => {
@@ -394,6 +416,23 @@ describe("InMemoryRedemptionStore", () => {
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(totalSleepMs()).toBeLessThanOrEqual(floorMs + timerToleranceMs);
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+  });
+
+  it("rejects an invalid minDelayMs before an invalid schema definition", async () => {
+    const sleepMock = vi.mocked(sleep);
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+    sleepMock.mockClear();
+    const invalidSchemaDef = { name: "  ", fields: testSchemaDef.fields };
+
+    const error: unknown = await redemptionStore
+      .redeem(invalidSchemaDef, code, secret, undefined, { minDelayMs: -1 })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(RangeError);
+    expect(error).not.toBeInstanceOf(StoreError);
+    expect(sleepMock).not.toHaveBeenCalled();
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
   });
 

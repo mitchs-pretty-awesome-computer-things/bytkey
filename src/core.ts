@@ -16,11 +16,11 @@
  * big-endian bytes, padded to the schema's payload width, so another
  * implementation can reproduce a tag from the same three parts.
  *
- * For code input, `verify` fails closed: {@link InvalidCodeError} for malformed
+ * For code input, `verify` fails closed: `InvalidCodeError` for malformed
  * input, {@link InvalidTagError} for a well-formed code with a bad tag, and
  * nothing else, so callers cannot use the failure shape as an oracle. An
- * invalid raw schema definition throws {@link StoreError} before the code is
- * read, and invalid options throw {@link RangeError}.
+ * invalid raw schema definition throws `StoreError` before the code is read,
+ * and invalid options throw {@link RangeError}.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -115,11 +115,11 @@ function computeTag(
  * Fields are packed in canonical name order and the schema contributes only its
  * ID to the tag, never the definition itself.
  *
- * A raw {@link SchemaDef} is validated at entry. A {@link Schema} from a store
- * is trusted, because registration already validated it.
+ * A raw {@link SchemaDef} is validated at entry. A `Schema` from a store is
+ * trusted, because registration already validated it.
  *
- * Throws {@link StoreError} for an invalid raw definition and
- * {@link InvalidCodeError} when the data cannot be represented.
+ * Throws `StoreError` for an invalid raw definition and `InvalidCodeError`
+ * when the data cannot be represented.
  */
 export function mint<T extends SchemaDef>(
   schema: T,
@@ -143,8 +143,10 @@ export function mint<T extends SchemaDef>(
  * many bytes matched.
  *
  * Dashes and whitespace are ignored, like in `decode`. Throws
- * {@link InvalidCodeError} for malformed input and {@link InvalidTagError} when
- * the code is well formed but its tag does not match the schema and secret.
+ * `InvalidCodeError` for malformed input and {@link InvalidTagError} when the
+ * code is well formed but its tag does not match the schema and secret. An
+ * invalid raw schema definition throws `StoreError` when the schema ID is
+ * resolved, before the code is read, and the floor still covers that throw.
  * When {@link VerifyOptions.minDelayMs} is set, the call always takes at least
  * that long. An invalid value throws {@link RangeError} before the timer
  * starts, so the floor does not apply to that throw. Passing `null` for
@@ -171,7 +173,7 @@ export async function verify<T extends SchemaDef>(
  * it in here. Callers that accept a raw {@link SchemaDef} must resolve the id
  * first, because this trusts it.
  *
- * Throws {@link InvalidCodeError} for malformed input and {@link InvalidTagError}
+ * Throws `InvalidCodeError` for malformed input and {@link InvalidTagError}
  * when the tag does not match.
  */
 export function verifyCode<T extends SchemaDef>(

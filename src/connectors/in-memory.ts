@@ -75,7 +75,7 @@ export class InMemoryRedemptionStore<Extra = unknown>
 
     const redemption = this.makeRedemption(id, schemaID, data, extra);
     this.#redemptions.set(id, copyRedemption(redemption));
-    return redemption;
+    return copyRedemption(redemption);
   }
 
   async isRedeemed(id: string): Promise<boolean> {
