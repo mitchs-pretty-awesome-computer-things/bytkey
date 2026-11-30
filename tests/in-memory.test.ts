@@ -1,7 +1,8 @@
 import { performance } from "node:perf_hooks";
-import { describe, expect, it } from "vitest";
+import { setTimeout as sleep } from "node:timers/promises";
+import { describe, expect, it, vi } from "vitest";
 import { readFrame, writeFrame } from "../src/codec.ts";
-import { inMemoryConnector } from "../src/connectors/in-memory.ts";
+import { InMemoryRedemptionStore, inMemoryConnector } from "../src/connectors/in-memory.ts";
 import {
   AlreadyRedeemedError,
   decode,
@@ -9,8 +10,15 @@ import {
   InvalidCodeError,
   InvalidTagError,
   mint,
+  StoreError,
 } from "../src/index.ts";
+import type { Redemption, RedemptionData } from "../src/redemption.ts";
 import type { Schema, SchemaDef } from "../src/schema.ts";
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return { ...actual, setTimeout: vi.fn<typeof actual.setTimeout>(actual.setTimeout) };
+});
 
 const secret = "a-test-secret-with-at-least-32-bytes";
 const floorMs = 40;
@@ -122,10 +130,54 @@ describe("InMemoryRedemptionStore", () => {
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(1);
   });
 
+  it("lets exactly one of two concurrent redemptions succeed", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+    const { id } = decode(testSchema, code);
+
+    const settled = await Promise.allSettled([
+      redemptionStore.redeem(testSchema, code, secret),
+      redemptionStore.redeem(testSchema, code, secret),
+    ]);
+
+    expect(settled.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(settled.filter((outcome) => outcome.status === "rejected")).toHaveLength(1);
+
+    const failed = settled.find((outcome) => outcome.status === "rejected");
+    expect(failed?.status === "rejected" ? failed.reason : null).toBeInstanceOf(
+      AlreadyRedeemedError,
+    );
+
+    const stored = await redemptionStore.getRedemptionByID(id);
+    expect(stored?.id).toBe(id);
+    expect(stored?.data).toEqual(testData);
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(1);
+  });
+
+  it("returns copies so caller mutation cannot corrupt the stored record", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+    const record = await redemptionStore.redeem(testSchema, code, secret);
+    const redeemedYear = record.redeemedAt.getUTCFullYear();
+
+    (record.data as { amount: number }).amount = 1;
+    record.redeemedAt.setUTCFullYear(1999);
+
+    const reread = await redemptionStore.getRedemption(record.id, testSchema);
+    expect(reread?.data).toEqual(testData);
+    expect(reread?.redeemedAt).not.toBe(record.redeemedAt);
+    expect(reread?.redeemedAt.getUTCFullYear()).toBe(redeemedYear);
+    await expect(redemptionStore.getRedemptionByID(record.id)).resolves.toMatchObject({
+      data: testData,
+    });
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(1);
+  });
+
   it("round-trips optional extra metadata through redemption", async () => {
-    const { redemptionStore } = await inMemoryConnector<{ readonly note: string }>();
+    const { redemptionStore } = await inMemoryConnector<{ readonly note: string } | null>();
     const extra = { note: "first redemption" };
     const code = mint(testSchema, testData, secret);
+    const nullCode = mint(testSchema, testData, secret);
 
     const record = await redemptionStore.redeem(testSchema, code, secret, extra);
 
@@ -136,6 +188,26 @@ describe("InMemoryRedemptionStore", () => {
 
     const byID = await redemptionStore.getRedemptionByID(record.id);
     expect(byID?.extra).toEqual(extra);
+
+    const withNull = await redemptionStore.redeem(testSchema, nullCode, secret, null);
+
+    expect(withNull.extra).toBeNull();
+    expect(Object.hasOwn(withNull, "extra")).toBe(true);
+    await expect(redemptionStore.getRedemptionByID(withNull.id)).resolves.toMatchObject({
+      extra: null,
+    });
+  });
+
+  it("omits extra from the record when it is not supplied", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+
+    const record = await redemptionStore.redeem(testSchema, code, secret);
+
+    expect(Object.hasOwn(record, "extra")).toBe(false);
+    expect(Object.hasOwn((await redemptionStore.getRedemptionByID(record.id)) ?? {}, "extra")).toBe(
+      false,
+    );
   });
 
   it("rejects a code with the wrong secret with InvalidTagError and writes nothing", async () => {
@@ -190,6 +262,24 @@ describe("InMemoryRedemptionStore", () => {
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
   });
 
+  it("never reaches persistence when verification fails", async () => {
+    const store = new CountingRedemptionStore();
+    const code = mint(testSchema, testData, secret);
+
+    await expect(
+      store.redeem(testSchema, flipTagBit(testSchema, code, 0), secret),
+    ).rejects.toBeInstanceOf(InvalidTagError);
+    await expect(store.redeem(sameShapeSchemaDef, code, secret)).rejects.toBeInstanceOf(
+      InvalidTagError,
+    );
+    await expect(store.redeem(testSchema, "garbage", secret)).rejects.toBeInstanceOf(
+      InvalidCodeError,
+    );
+
+    expect(store.persistCalls).toBe(0);
+    await expect(store.listRedemptions()).resolves.toHaveLength(0);
+  });
+
   it("treats null options like omitted options", async () => {
     const { redemptionStore } = await inMemoryConnector();
     const code = mint(testSchema, testData, secret);
@@ -201,6 +291,9 @@ describe("InMemoryRedemptionStore", () => {
     await expect(
       redemptionStore.redeem(testSchema, tampered, secret, undefined, null),
     ).rejects.toBeInstanceOf(InvalidTagError);
+    await expect(
+      redemptionStore.redeem(testSchema, "garbage", secret, undefined, null),
+    ).rejects.toBeInstanceOf(InvalidCodeError);
   });
 
   it("floors the whole redeem path when minDelayMs is set", async () => {
@@ -212,25 +305,77 @@ describe("InMemoryRedemptionStore", () => {
     await redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs: floorMs });
     const successElapsed = performance.now() - successStart;
 
-    const failureStart = performance.now();
+    const tagStart = performance.now();
     await expect(
       redemptionStore.redeem(testSchema, tampered, secret, undefined, { minDelayMs: floorMs }),
     ).rejects.toBeInstanceOf(InvalidTagError);
-    const failureElapsed = performance.now() - failureStart;
+    const tagElapsed = performance.now() - tagStart;
+
+    const malformedStart = performance.now();
+    await expect(
+      redemptionStore.redeem(testSchema, "garbage", secret, undefined, { minDelayMs: floorMs }),
+    ).rejects.toBeInstanceOf(InvalidCodeError);
+    const malformedElapsed = performance.now() - malformedStart;
+
+    const repeatedStart = performance.now();
+    await expect(
+      redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs: floorMs }),
+    ).rejects.toBeInstanceOf(AlreadyRedeemedError);
+    const repeatedElapsed = performance.now() - repeatedStart;
 
     expect(successElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
-    expect(failureElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    expect(tagElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    expect(malformedElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    expect(repeatedElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(1);
   });
 
-  it("rejects an invalid minDelayMs with RangeError before writing anything", async () => {
+  it("floors the StoreError for an invalid raw definition and writes nothing", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+    const startedAt = performance.now();
+
+    await expect(
+      redemptionStore.redeem(
+        { name: "  ", fields: testSchemaDef.fields },
+        code,
+        secret,
+        undefined,
+        { minDelayMs: floorMs },
+      ),
+    ).rejects.toBeInstanceOf(StoreError);
+
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+  });
+
+  it("does not sleep when no floor is set", async () => {
+    const sleepMock = vi.mocked(sleep);
+    sleepMock.mockClear();
     const { redemptionStore } = await inMemoryConnector();
     const code = mint(testSchema, testData, secret);
 
-    await expect(
-      redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs: -1 }),
-    ).rejects.toThrow(RangeError);
-    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+    await redemptionStore.redeem(testSchema, code, secret);
+
+    expect(sleepMock).not.toHaveBeenCalled();
   });
+
+  it.each([-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "rejects the minDelayMs %s with RangeError before the timer and writes nothing",
+    async (minDelayMs) => {
+      const sleepMock = vi.mocked(sleep);
+      sleepMock.mockClear();
+      const { redemptionStore } = await inMemoryConnector();
+      const code = mint(testSchema, testData, secret);
+
+      await expect(
+        redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs }),
+      ).rejects.toThrow(RangeError);
+
+      expect(sleepMock).not.toHaveBeenCalled();
+      await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+    },
+  );
 
   it("returns null when looking up a missing redemption id", async () => {
     const { redemptionStore } = await inMemoryConnector();
@@ -296,6 +441,24 @@ describe("inMemoryConnector factory", () => {
     expect(schema?.name).toBe(testSchema.name);
   });
 });
+
+/**
+ * Counts persistence calls so tests can prove verification runs first.
+ */
+class CountingRedemptionStore<Extra = unknown> extends InMemoryRedemptionStore<Extra> {
+  persistCalls = 0;
+
+  protected override async persistRedemption<T extends SchemaDef>(
+    id: string,
+    schemaID: string,
+    data: RedemptionData<T>,
+    extra?: Extra,
+  ): Promise<Redemption<T, Extra>> {
+    this.persistCalls += 1;
+
+    return super.persistRedemption(id, schemaID, data, extra);
+  }
+}
 
 /**
  * Flip one bit of the tag while keeping the id and payload.

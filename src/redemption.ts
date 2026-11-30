@@ -49,7 +49,12 @@ export interface Redemption<T extends SchemaDef, Extra = unknown> {
   /** Decoded data values by field name, typed to the schema. */
   readonly data: RedemptionData<T>;
 
-  /** Optional implementation-specific metadata attached at redemption time. */
+  /**
+   * Optional implementation-specific metadata attached at redemption time.
+   *
+   * The field is absent when `redeem` was called without an `extra` value, and
+   * present as `extra: null` when `null` was passed.
+   */
   readonly extra?: Extra;
 }
 
@@ -66,8 +71,9 @@ export interface RedeemOptions {
    * taken. It is an oracle defense, not a throttle: use it for remote callers,
    * not for concurrency control.
    *
-   * Must be a finite, non-negative number; {@link RedemptionStore.redeem}
-   * throws {@link RangeError} otherwise.
+   * Must be a finite, non-negative number: an invalid value makes
+   * {@link RedemptionStore.redeem} throw {@link RangeError} before the
+   * timer starts, so the floor does not apply to that throw.
    */
   readonly minDelayMs?: number;
 }
@@ -79,6 +85,12 @@ export interface RedeemOptions {
  * Implementations must guarantee that two concurrent calls to
  * {@link RedemptionStore.redeem} for the same `id` cannot both succeed.
  * The second call must reject with an already-redeemed error.
+ *
+ * Implement this interface through {@link AbstractRedemptionStore}, which owns
+ * the verified path. Implementing it directly means reproducing that path
+ * exactly: authenticate the code before any write, resolve the schema ID once,
+ * apply a single {@link RedeemOptions.minDelayMs} floor over the whole call,
+ * and insert atomically.
  */
 export interface RedemptionStore<Extra = unknown> {
   /**
@@ -87,14 +99,23 @@ export interface RedemptionStore<Extra = unknown> {
    * Authenticity is checked before anything is written. A malformed code
    * throws {@link InvalidCodeError}; a well-formed code with a bad tag, the
    * wrong secret, or a different schema throws {@link InvalidTagError}. Neither
-   * writes a record.
+   * writes a record. An invalid raw {@link SchemaDef} throws `StoreError` when
+   * the schema ID is resolved, before the code is read and before any write.
    *
    * A verified code is persisted once and returned with a store-generated
    * timestamp. Redeeming the same id again rejects, leaving the first record
    * untouched.
    *
-   * `schema` accepts a registered {@link Schema} or a raw {@link SchemaDef},
-   * like `verify`. Passing `null` for `opts` uses the defaults.
+   * `schema` accepts a registered {@link Schema} or a raw {@link SchemaDef}.
+   * A raw definition is validated at entry, while a registered schema is
+   * trusted and its `id` is used as-is: pass one obtained from `SchemaStore`,
+   * not one built ad hoc, because a forged id bypasses validation by design.
+   * That is the same trust model as `verify`.
+   *
+   * `extra` is stored as given: `undefined` omits it from the record, while
+   * `null` is stored as `extra: null`. To pass `opts` without an `extra` value,
+   * pass `undefined` for `extra` explicitly; the fourth argument is always
+   * `extra`. Passing `null` for `opts` uses the defaults.
    */
   redeem<T extends SchemaDef>(
     schema: T,

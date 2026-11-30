@@ -45,12 +45,14 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
  *
  * Atomicity holds for this process only: JavaScript is single-threaded, and
  * {@link persistRedemption} checks for an existing record and inserts it with
- * no `await` between the check and the insert. A multi-process or distributed
- * deployment needs a backend whose insert is atomic, such as a primary key or
- * `UNIQUE` constraint on the code id.
+ * no `await` between the check and the insert. That gap-free read-then-write is
+ * what makes it safe here; a multi-process or distributed deployment needs a
+ * backend whose insert is atomic, such as a primary key or `UNIQUE` constraint
+ * on the code id, never a `SELECT`-then-`INSERT`.
  *
- * Reads return the stored records themselves rather than copies; callers must
- * treat the returned records as immutable.
+ * Reads return copies: the record, its timestamp, and its decoded data are
+ * cloned, so callers cannot mutate stored records. The `extra` payload is
+ * returned by reference, so treat it as immutable.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -71,7 +73,7 @@ export class InMemoryRedemptionStore<Extra = unknown>
     }
 
     const redemption = this.makeRedemption(id, schemaID, data, extra);
-    this.#redemptions.set(id, redemption);
+    this.#redemptions.set(id, copyRedemption(redemption));
     return redemption;
   }
 
@@ -87,16 +89,36 @@ export class InMemoryRedemptionStore<Extra = unknown>
     if (redemption === null || redemption.schemaID !== schema.id) {
       return null;
     }
+    // Sound only because the schema ID matched and `schema` is expected to be a
+    // store-returned Schema; a hand-built one with a forged id is out of contract.
     return redemption as Redemption<T, Extra>;
   }
 
   async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
-    return this.#redemptions.get(id) ?? null;
+    const redemption = this.#redemptions.get(id);
+    return redemption === undefined ? null : copyRedemption(redemption);
   }
 
   async listRedemptions(): Promise<ReadonlyArray<Redemption<Schema, Extra>>> {
-    return Array.from(this.#redemptions.values());
+    return Array.from(this.#redemptions.values(), (redemption) => copyRedemption(redemption));
   }
+}
+
+/**
+ * Copy a stored record for a read.
+ *
+ * Redemption data values are primitives, so copying the record, its timestamp,
+ * and its data is a full copy. `extra` is backend-defined and returned by
+ * reference.
+ */
+function copyRedemption<T extends SchemaDef, Extra>(
+  redemption: Redemption<T, Extra>,
+): Redemption<T, Extra> {
+  return {
+    ...redemption,
+    redeemedAt: new Date(redemption.redeemedAt.getTime()),
+    data: { ...redemption.data },
+  };
 }
 
 /**

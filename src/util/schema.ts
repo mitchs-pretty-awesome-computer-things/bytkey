@@ -106,7 +106,10 @@ export function getSchemaID(schema: SchemaDef): string {
  * Resolve the id of a definition or a stored schema.
  *
  * A raw {@link SchemaDef} is validated first and then hashed. A {@link Schema}
- * from a store is trusted, because registration already validated it.
+ * that carries an `id` string is trusted as-is, because only a schema returned
+ * by a {@link SchemaStore} is guaranteed to have been validated. A hand-built
+ * one with a forged id therefore bypasses validation by design, the same trust
+ * model as `mint` and `verify`, so callers must pass store-returned schemas.
  *
  * Throws {@link StoreError} when a raw definition violates the rules documented
  * on {@link SchemaDef}.

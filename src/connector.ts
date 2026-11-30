@@ -56,19 +56,29 @@ export abstract class AbstractSchemaStore implements SchemaStore {
 /**
  * Optional base class for {@link RedemptionStore} implementations.
  *
- * {@link redeem} owns the verified half of the contract: it authenticates the
- * code with the core `verifyCode` helper and only then calls
+ * This is the supported way to implement {@link RedemptionStore}: {@link redeem}
+ * authenticates the code with the core `verifyCode` helper and only then calls
  * {@link persistRedemption}, so a code that fails verification never reaches
- * storage. Subclasses only implement the actual persistence methods.
+ * storage. Implementing the interface directly would mean reproducing that
+ * verify-first ordering, the single `minDelayMs` floor over the whole call, and
+ * the atomic insert described below.
  *
  * Implementors must make {@link persistRedemption} atomic. Use the backend's
  * own uniqueness guarantee, such as a primary key or `UNIQUE` constraint on the
- * code id, so two concurrent redemptions cannot both insert. Do not rely on a
- * read-then-write check unless the backend serializes it, and do not treat the
- * `minDelayMs` option as a throttle: it is a timing-oracle defense, not a
- * concurrency control.
+ * code id, so two concurrent redemptions cannot both insert. A
+ * `SELECT`-then-`INSERT` is not atomic across processes: only the in-memory
+ * reference implementation gets away with a read-then-write check, because it
+ * runs without an intervening `await`. Do not treat the `minDelayMs` option as
+ * a throttle: it is a timing-oracle defense, not a concurrency control.
  */
 export abstract class AbstractRedemptionStore<Extra = unknown> implements RedemptionStore<Extra> {
+  /**
+   * The {@link RedemptionStore.redeem} method, with one floor covering
+   * verification, persistence, and every failure. See the interface for the
+   * full contract.
+   *
+   * `opts` is the fifth argument: pass `undefined` for `extra` to set it alone.
+   */
   async redeem<T extends SchemaDef>(
     schema: T,
     code: string,
