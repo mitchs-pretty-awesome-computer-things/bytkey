@@ -210,6 +210,25 @@ describe("InMemoryRedemptionStore", () => {
     );
   });
 
+  it("copies extra on write and read so caller mutation cannot corrupt the store", async () => {
+    const { redemptionStore } = await inMemoryConnector<{ note: string }>();
+    const extra = { note: "original" };
+    const code = mint(testSchema, testData, secret);
+
+    const record = await redemptionStore.redeem(testSchema, code, secret, extra);
+
+    extra.note = "mutated after redeem";
+    if (record.extra !== undefined) {
+      record.extra.note = "mutated through the record";
+    }
+
+    const reread = await redemptionStore.getRedemption(record.id, testSchema);
+    expect(reread?.extra).toEqual({ note: "original" });
+    await expect(redemptionStore.getRedemptionByID(record.id)).resolves.toMatchObject({
+      extra: { note: "original" },
+    });
+  });
+
   it("rejects a code with the wrong secret with InvalidTagError and writes nothing", async () => {
     const { redemptionStore } = await inMemoryConnector();
     const code = mint(testSchema, testData, secret);
@@ -244,6 +263,17 @@ describe("InMemoryRedemptionStore", () => {
       InvalidTagError,
     );
     await expect(redemptionStore.isRedeemed(id)).resolves.toBe(false);
+    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+  });
+
+  it("trusts a hand-built schema id instead of validating its definition", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const code = mint(testSchema, testData, secret);
+    const forged = { name: "  ", fields: testSchemaDef.fields, id: "f".repeat(32) };
+
+    await expect(redemptionStore.redeem(forged, code, secret)).rejects.toBeInstanceOf(
+      InvalidTagError,
+    );
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
   });
 
@@ -296,43 +326,60 @@ describe("InMemoryRedemptionStore", () => {
     ).rejects.toBeInstanceOf(InvalidCodeError);
   });
 
-  it("floors the whole redeem path when minDelayMs is set", async () => {
+  it("floors the whole redeem path exactly once per call", async () => {
+    const sleepMock = vi.mocked(sleep);
     const { redemptionStore } = await inMemoryConnector();
     const code = mint(testSchema, testData, secret);
     const tampered = flipTagBit(testSchema, code, 0);
 
+    sleepMock.mockClear();
     const successStart = performance.now();
     await redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs: floorMs });
     const successElapsed = performance.now() - successStart;
+    const successSleepMs = totalSleepMs();
 
+    sleepMock.mockClear();
     const tagStart = performance.now();
     await expect(
       redemptionStore.redeem(testSchema, tampered, secret, undefined, { minDelayMs: floorMs }),
     ).rejects.toBeInstanceOf(InvalidTagError);
     const tagElapsed = performance.now() - tagStart;
+    const tagSleepMs = totalSleepMs();
 
+    sleepMock.mockClear();
     const malformedStart = performance.now();
     await expect(
       redemptionStore.redeem(testSchema, "garbage", secret, undefined, { minDelayMs: floorMs }),
     ).rejects.toBeInstanceOf(InvalidCodeError);
     const malformedElapsed = performance.now() - malformedStart;
+    const malformedSleepMs = totalSleepMs();
 
+    sleepMock.mockClear();
     const repeatedStart = performance.now();
     await expect(
       redemptionStore.redeem(testSchema, code, secret, undefined, { minDelayMs: floorMs }),
     ).rejects.toBeInstanceOf(AlreadyRedeemedError);
     const repeatedElapsed = performance.now() - repeatedStart;
+    const repeatedSleepMs = totalSleepMs();
 
     expect(successElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(tagElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(malformedElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
     expect(repeatedElapsed).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+
+    // A second floor would ask the timer to wait roughly twice as long.
+    for (const sleptMs of [successSleepMs, tagSleepMs, malformedSleepMs, repeatedSleepMs]) {
+      expect(sleptMs).toBeGreaterThan(0);
+      expect(sleptMs).toBeLessThanOrEqual(floorMs + timerToleranceMs);
+    }
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(1);
   });
 
   it("floors the StoreError for an invalid raw definition and writes nothing", async () => {
+    const sleepMock = vi.mocked(sleep);
     const { redemptionStore } = await inMemoryConnector();
     const code = mint(testSchema, testData, secret);
+    sleepMock.mockClear();
     const startedAt = performance.now();
 
     await expect(
@@ -346,6 +393,7 @@ describe("InMemoryRedemptionStore", () => {
     ).rejects.toBeInstanceOf(StoreError);
 
     expect(performance.now() - startedAt).toBeGreaterThanOrEqual(floorMs - timerToleranceMs);
+    expect(totalSleepMs()).toBeLessThanOrEqual(floorMs + timerToleranceMs);
     await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
   });
 
@@ -452,12 +500,19 @@ class CountingRedemptionStore<Extra = unknown> extends InMemoryRedemptionStore<E
     id: string,
     schemaID: string,
     data: RedemptionData<T>,
-    extra?: Extra,
+    extra?: Extra | undefined,
   ): Promise<Redemption<T, Extra>> {
     this.persistCalls += 1;
 
     return super.persistRedemption(id, schemaID, data, extra);
   }
+}
+
+/**
+ * Total time the floor asked the timer to wait since the mock was last cleared.
+ */
+function totalSleepMs(): number {
+  return vi.mocked(sleep).mock.calls.reduce((total, [delay]) => total + (delay ?? 0), 0);
 }
 
 /**

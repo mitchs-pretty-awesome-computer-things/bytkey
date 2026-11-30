@@ -107,7 +107,7 @@ export function getSchemaID(schema: SchemaDef): string {
  *
  * A raw {@link SchemaDef} is validated first and then hashed. A {@link Schema}
  * that carries an `id` string is trusted as-is, because only a schema returned
- * by a {@link SchemaStore} is guaranteed to have been validated. A hand-built
+ * by a `SchemaStore` is guaranteed to have been validated. A hand-built
  * one with a forged id therefore bypasses validation by design, the same trust
  * model as `mint` and `verify`, so callers must pass store-returned schemas.
  *

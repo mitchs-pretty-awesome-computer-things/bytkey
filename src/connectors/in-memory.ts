@@ -15,7 +15,7 @@ import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../re
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
 
 /**
- * In-memory implementation of {@link SchemaStore}.
+ * In-memory implementation of `SchemaStore`.
  *
  * Also implements {@link QueryableSchemaStore} so admin/debug tooling can
  * enumerate registered schemas without extra infrastructure.
@@ -41,7 +41,7 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
 }
 
 /**
- * In-memory implementation of {@link RedemptionStore}.
+ * In-memory implementation of `RedemptionStore`.
  *
  * Atomicity holds for this process only: JavaScript is single-threaded, and
  * {@link persistRedemption} checks for an existing record and inserts it with
@@ -50,9 +50,10 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
  * backend whose insert is atomic, such as a primary key or `UNIQUE` constraint
  * on the code id, never a `SELECT`-then-`INSERT`.
  *
- * Reads return copies: the record, its timestamp, and its decoded data are
- * cloned, so callers cannot mutate stored records. The `extra` payload is
- * returned by reference, so treat it as immutable.
+ * Reads return copies: the record, its timestamp, its decoded data, and its
+ * `extra` payload are cloned when the payload supports cloning, so callers
+ * cannot corrupt stored records. The same holds for the record returned by a
+ * successful redemption.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -66,7 +67,7 @@ export class InMemoryRedemptionStore<Extra = unknown>
     id: string,
     schemaID: string,
     data: RedemptionData<T>,
-    extra?: Extra,
+    extra?: Extra | undefined,
   ): Promise<Redemption<T, Extra>> {
     if (this.#redemptions.has(id)) {
       throw new AlreadyRedeemedError(`Code ${id} has already been redeemed`, id);
@@ -79,19 +80,6 @@ export class InMemoryRedemptionStore<Extra = unknown>
 
   async isRedeemed(id: string): Promise<boolean> {
     return this.#redemptions.has(id);
-  }
-
-  async getRedemption<T extends Schema>(
-    id: string,
-    schema: T,
-  ): Promise<Redemption<T, Extra> | null> {
-    const redemption = await this.getRedemptionByID(id);
-    if (redemption === null || redemption.schemaID !== schema.id) {
-      return null;
-    }
-    // Sound only because the schema ID matched and `schema` is expected to be a
-    // store-returned Schema; a hand-built one with a forged id is out of contract.
-    return redemption as Redemption<T, Extra>;
   }
 
   async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
@@ -108,8 +96,8 @@ export class InMemoryRedemptionStore<Extra = unknown>
  * Copy a stored record for a read.
  *
  * Redemption data values are primitives, so copying the record, its timestamp,
- * and its data is a full copy. `extra` is backend-defined and returned by
- * reference.
+ * and its data is a full copy. `extra` is opaque, so it goes through
+ * {@link copyExtra}.
  */
 function copyRedemption<T extends SchemaDef, Extra>(
   redemption: Redemption<T, Extra>,
@@ -118,7 +106,23 @@ function copyRedemption<T extends SchemaDef, Extra>(
     ...redemption,
     redeemedAt: new Date(redemption.redeemedAt.getTime()),
     data: { ...redemption.data },
+    ...(redemption.extra === undefined ? {} : { extra: copyExtra(redemption.extra) }),
   };
+}
+
+/**
+ * Clone backend-defined metadata.
+ *
+ * `extra` is opaque, so use the platform clone and fall back to the original
+ * reference when the payload cannot be cloned, such as one holding functions.
+ * Such payloads stay shared, so treat them as immutable.
+ */
+function copyExtra<Extra>(extra: Extra): Extra {
+  try {
+    return structuredClone(extra);
+  } catch {
+    return extra;
+  }
 }
 
 /**

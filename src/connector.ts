@@ -56,12 +56,13 @@ export abstract class AbstractSchemaStore implements SchemaStore {
 /**
  * Optional base class for {@link RedemptionStore} implementations.
  *
- * This is the supported way to implement {@link RedemptionStore}: {@link redeem}
- * authenticates the code with the core `verifyCode` helper and only then calls
- * {@link persistRedemption}, so a code that fails verification never reaches
- * storage. Implementing the interface directly would mean reproducing that
- * verify-first ordering, the single `minDelayMs` floor over the whole call, and
- * the atomic insert described below.
+ * This is the supported way to implement {@link RedemptionStore}:
+ * {@link RedemptionStore.redeem} authenticates the code with the core
+ * `verifyCode` helper and only then calls {@link persistRedemption}, so a code
+ * that fails verification never reaches storage. Implementing the interface
+ * directly would mean reproducing that verify-first ordering, the single
+ * `minDelayMs` floor over the whole call, and the atomic insert described
+ * below.
  *
  * Implementors must make {@link persistRedemption} atomic. Use the backend's
  * own uniqueness guarantee, such as a primary key or `UNIQUE` constraint on the
@@ -98,7 +99,9 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
    * Persist a verified code and return its stored record.
    *
    * Called only after the code has passed its tag check, so implementations
-   * must not verify again: they own uniqueness, not authenticity.
+   * must not verify again: they own uniqueness, not authenticity. They must not
+   * apply their own `minDelayMs` floor either: {@link RedemptionStore.redeem}
+   * owns the single floor for the whole call.
    */
   protected abstract persistRedemption<T extends SchemaDef>(
     id: string,
@@ -109,10 +112,26 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
 
   abstract isRedeemed(id: string): Promise<boolean>;
 
-  abstract getRedemption<T extends Schema>(
+  /**
+   * Typed read: look up a redemption and confirm it belongs to `schema`.
+   *
+   * Shared with every implementation, which only supplies the untyped
+   * {@link getRedemptionByID} lookup. The assertion below is sound under the
+   * store contract: the stored `schemaID` matched and `schema` is expected to
+   * be a store-returned {@link Schema}, so only a forged id outside that
+   * contract could make the stored data shape differ.
+   */
+  async getRedemption<T extends Schema>(
     id: string,
     schema: T,
-  ): Promise<Redemption<T, Extra> | null>;
+  ): Promise<Redemption<T, Extra> | null> {
+    const redemption = await this.getRedemptionByID(id);
+    if (redemption === null || redemption.schemaID !== schema.id) {
+      return null;
+    }
+
+    return redemption as Redemption<T, Extra>;
+  }
 
   abstract getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null>;
 

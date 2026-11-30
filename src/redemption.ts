@@ -53,7 +53,8 @@ export interface Redemption<T extends SchemaDef, Extra = unknown> {
    * Optional implementation-specific metadata attached at redemption time.
    *
    * The field is absent when `redeem` was called without an `extra` value, and
-   * present as `extra: null` when `null` was passed.
+   * present as `extra: null` when `null` was passed. `Extra` defaults to
+   * `unknown`, so narrow it before using the value.
    */
   readonly extra?: Extra;
 }
@@ -72,8 +73,8 @@ export interface RedeemOptions {
    * not for concurrency control.
    *
    * Must be a finite, non-negative number: an invalid value makes
-   * {@link RedemptionStore.redeem} throw {@link RangeError} before the
-   * timer starts, so the floor does not apply to that throw.
+   * {@link RedemptionStore.redeem} throw {@link RangeError} before the timer
+   * starts, so the floor does not apply to that throw.
    */
   readonly minDelayMs?: number;
 }
@@ -86,21 +87,33 @@ export interface RedeemOptions {
  * {@link RedemptionStore.redeem} for the same `id` cannot both succeed.
  * The second call must reject with an already-redeemed error.
  *
- * Implement this interface through {@link AbstractRedemptionStore}, which owns
- * the verified path. Implementing it directly means reproducing that path
- * exactly: authenticate the code before any write, resolve the schema ID once,
- * apply a single {@link RedeemOptions.minDelayMs} floor over the whole call,
- * and insert atomically.
+ * `Extra` is the implementation-specific metadata carried on redemption
+ * records, defaulting to `unknown`, so narrow it per store or per read before
+ * using a value. `undefined` means no metadata was supplied, while `null` is a
+ * stored value.
+ *
+ * Implement this interface through `AbstractRedemptionStore`, which owns the
+ * verified path. Implementing it directly means reproducing that path exactly:
+ * authenticate the code before any write, resolve the schema ID once, apply a
+ * single {@link RedeemOptions.minDelayMs} floor over the whole call, and insert
+ * atomically.
  */
 export interface RedemptionStore<Extra = unknown> {
   /**
    * Verify a code and atomically redeem it.
    *
    * Authenticity is checked before anything is written. A malformed code
-   * throws {@link InvalidCodeError}; a well-formed code with a bad tag, the
-   * wrong secret, or a different schema throws {@link InvalidTagError}. Neither
-   * writes a record. An invalid raw {@link SchemaDef} throws `StoreError` when
-   * the schema ID is resolved, before the code is read and before any write.
+   * throws `InvalidCodeError`; a well-formed code with a bad tag, the wrong
+   * secret, or a different schema throws `InvalidTagError`. Neither writes a
+   * record. An invalid raw {@link SchemaDef} throws `StoreError` when the
+   * schema ID is resolved, before the code is read and before any write, and
+   * the floor still covers that throw.
+   *
+   * Checks run in a fixed order. `minDelayMs` is validated first, so an invalid
+   * value throws {@link RangeError} even when `schema` is also invalid.
+   * Verification runs before the store check, so an already-redeemed code
+   * submitted with the wrong secret throws `InvalidTagError` rather than an
+   * already-redeemed error.
    *
    * A verified code is persisted once and returned with a store-generated
    * timestamp. Redeeming the same id again rejects, leaving the first record
@@ -121,7 +134,7 @@ export interface RedemptionStore<Extra = unknown> {
     schema: T,
     code: string,
     secret: Secret,
-    extra?: Extra,
+    extra?: Extra | undefined,
     opts?: RedeemOptions | null,
   ): Promise<Redemption<T, Extra>>;
 
