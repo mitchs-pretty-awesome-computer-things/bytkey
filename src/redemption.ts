@@ -60,7 +60,7 @@ export interface Redemption<T extends SchemaDef, Extra = unknown> {
 }
 
 /**
- * Options for {@link RedemptionStore.redeem}.
+ * Options for {@link RedemptionStore["redeem"]}.
  */
 export interface RedeemOptions {
   /**
@@ -73,7 +73,7 @@ export interface RedeemOptions {
    * not for concurrency control.
    *
    * Must be a finite, non-negative number: an invalid value makes
-   * {@link RedemptionStore.redeem} throw {@link RangeError} before the timer
+   * {@link RedemptionStore["redeem"]} throw {@link RangeError} before the timer
    * starts, so the floor does not apply to that throw.
    */
   readonly minDelayMs?: number;
@@ -84,7 +84,7 @@ export interface RedeemOptions {
  *
  * Every redemption is associated with the schema that defines its data shape.
  * Implementations must guarantee that two concurrent calls to
- * {@link RedemptionStore.redeem} for the same `id` cannot both succeed.
+ * {@link RedemptionStore["redeem"]} for the same `id` cannot both succeed.
  * The second call must reject with an already-redeemed error.
  *
  * `Extra` is the implementation-specific metadata carried on redemption

@@ -57,7 +57,7 @@ export abstract class AbstractSchemaStore implements SchemaStore {
  * Optional base class for {@link RedemptionStore} implementations.
  *
  * This is the supported way to implement {@link RedemptionStore}:
- * {@link RedemptionStore.redeem} authenticates the code with the core
+ * {@link RedemptionStore["redeem"]} authenticates the code with the core
  * `verifyCode` helper and only then calls {@link persistRedemption}, so a code
  * that fails verification never reaches storage. Implementing the interface
  * directly would mean reproducing that verify-first ordering, the single
@@ -74,7 +74,7 @@ export abstract class AbstractSchemaStore implements SchemaStore {
  */
 export abstract class AbstractRedemptionStore<Extra = unknown> implements RedemptionStore<Extra> {
   /**
-   * The {@link RedemptionStore.redeem} method, with one floor covering
+   * The {@link RedemptionStore["redeem"]} method, with one floor covering
    * verification, persistence, and every failure. See the interface for the
    * full contract.
    *
@@ -100,7 +100,7 @@ export abstract class AbstractRedemptionStore<Extra = unknown> implements Redemp
    *
    * Called only after the code has passed its tag check, so implementations
    * must not verify again: they own uniqueness, not authenticity. They must not
-   * apply their own `minDelayMs` floor either: {@link RedemptionStore.redeem}
+   * apply their own `minDelayMs` floor either: {@link RedemptionStore["redeem"]}
    * owns the single floor for the whole call.
    */
   protected abstract persistRedemption<T extends SchemaDef>(
