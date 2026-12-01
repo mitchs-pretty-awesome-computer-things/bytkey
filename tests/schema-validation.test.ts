@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { StoreError } from "../src/connector.ts";
 import { InMemorySchemaStore } from "../src/connectors/in-memory.ts";
-import { getSchemaID } from "../src/index.ts";
+import { getSchemaID, StoreError } from "../src/index.ts";
 import type { DataField, SchemaDef } from "../src/schema.ts";
 
 const validSchema: SchemaDef = {

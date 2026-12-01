@@ -8,14 +8,14 @@
 import {
   AbstractRedemptionStore,
   AbstractSchemaStore,
-  AlreadyRedeemedError,
   type BytKeyConnector,
 } from "../connector.ts";
+import { AlreadyRedeemedError } from "../errors.ts";
 import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
 
 /**
- * In-memory implementation of {@link SchemaStore}.
+ * In-memory implementation of `SchemaStore`.
  *
  * Also implements {@link QueryableSchemaStore} so admin/debug tooling can
  * enumerate registered schemas without extra infrastructure.
@@ -41,14 +41,19 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
 }
 
 /**
- * In-memory implementation of {@link RedemptionStore}.
+ * In-memory implementation of `RedemptionStore`.
  *
- * Atomicity is guaranteed by single-threaded JavaScript and the fact that
- * {@link redeem} checks for an existing record before inserting, with no
- * `await` between the check and the insert.
+ * Atomicity holds for this process only: JavaScript is single-threaded, and
+ * {@link persistRedemption} checks for an existing record and inserts it with
+ * no `await` between the check and the insert. That gap-free read-then-write is
+ * what makes it safe here; a multi-process or distributed deployment needs a
+ * backend whose insert is atomic, such as a primary key or `UNIQUE` constraint
+ * on the code id, never a `SELECT`-then-`INSERT`.
  *
- * Reads return the stored records themselves rather than copies; callers must
- * treat the returned records as immutable.
+ * Reads return copies: the record, its timestamp, its decoded data, and its
+ * `extra` payload are cloned when the payload supports cloning, so callers
+ * cannot corrupt stored records. The same holds for the record returned by a
+ * successful redemption.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -58,42 +63,65 @@ export class InMemoryRedemptionStore<Extra = unknown>
 {
   readonly #redemptions = new Map<string, Redemption<Schema, Extra>>();
 
-  async redeem<T extends Schema>(
+  protected async persistRedemption<T extends SchemaDef>(
     id: string,
-    schema: T,
+    schemaID: string,
     data: RedemptionData<T>,
-    extra?: Extra,
+    extra?: Extra | undefined,
   ): Promise<Redemption<T, Extra>> {
     if (this.#redemptions.has(id)) {
       throw new AlreadyRedeemedError(`Code ${id} has already been redeemed`, id);
     }
 
-    const redemption = this.makeRedemption(id, schema, data, extra);
-    this.#redemptions.set(id, redemption);
-    return redemption;
+    const redemption = this.makeRedemption(id, schemaID, data, extra);
+    this.#redemptions.set(id, copyRedemption(redemption));
+    return copyRedemption(redemption);
   }
 
   async isRedeemed(id: string): Promise<boolean> {
     return this.#redemptions.has(id);
   }
 
-  async getRedemption<T extends Schema>(
-    id: string,
-    schema: T,
-  ): Promise<Redemption<T, Extra> | null> {
-    const redemption = await this.getRedemptionByID(id);
-    if (redemption === null || redemption.schemaID !== schema.id) {
-      return null;
-    }
-    return redemption as Redemption<T, Extra>;
-  }
-
   async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
-    return this.#redemptions.get(id) ?? null;
+    const redemption = this.#redemptions.get(id);
+    return redemption === undefined ? null : copyRedemption(redemption);
   }
 
   async listRedemptions(): Promise<ReadonlyArray<Redemption<Schema, Extra>>> {
-    return Array.from(this.#redemptions.values());
+    return Array.from(this.#redemptions.values(), (redemption) => copyRedemption(redemption));
+  }
+}
+
+/**
+ * Copy a stored record for a read.
+ *
+ * Redemption data values are primitives, so copying the record, its timestamp,
+ * and its data is a full copy. `extra` is opaque, so it goes through
+ * {@link copyExtra}.
+ */
+function copyRedemption<T extends SchemaDef, Extra>(
+  redemption: Redemption<T, Extra>,
+): Redemption<T, Extra> {
+  return {
+    ...redemption,
+    redeemedAt: new Date(redemption.redeemedAt.getTime()),
+    data: { ...redemption.data },
+    ...(redemption.extra === undefined ? {} : { extra: copyExtra(redemption.extra) }),
+  };
+}
+
+/**
+ * Clone backend-defined metadata.
+ *
+ * `extra` is opaque, so use the platform clone and fall back to the original
+ * reference when the payload cannot be cloned, such as one holding functions.
+ * Such payloads stay shared, so treat them as immutable.
+ */
+function copyExtra<Extra>(extra: Extra): Extra {
+  try {
+    return structuredClone(extra);
+  } catch {
+    return extra;
   }
 }
 

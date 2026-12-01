@@ -1,10 +1,14 @@
 /**
- * Connector bundle and shared error types for the BytKey store abstraction.
+ * Connector bundle and store base classes for the BytKey store abstraction.
+ *
+ * Shared error types live in `./errors.ts`.
  */
 
-import type { Redemption, RedemptionData, RedemptionStore } from "./redemption.ts";
-import type { DataField, Schema, SchemaDef, SchemaStore } from "./schema.ts";
-import { getFieldBits, getSchemaID, MAX_INT_BITS, MAX_SCHEMA_BITS } from "./util/schema.ts";
+import { type Secret, verifyCode } from "./core.ts";
+import type { RedeemOptions, Redemption, RedemptionData, RedemptionStore } from "./redemption.ts";
+import type { Schema, SchemaDef, SchemaStore } from "./schema.ts";
+import { getSchemaID, resolveSchemaID, validateSchemaDef } from "./util/schema.ts";
+import { withMinDelay } from "./util/timing.ts";
 
 /**
  * A connector bundles the schema and redemption stores used by BytKey core.
@@ -19,162 +23,6 @@ export interface BytKeyConnector {
 
   /** Store for atomic code redemption and redemption lookup. */
   readonly redemptionStore: RedemptionStore;
-}
-
-/**
- * Base error class for all store-related failures.
- */
-export class StoreError extends Error {
-  constructor(message: string, options?: ErrorOptions | undefined) {
-    super(message, options);
-    this.name = "StoreError";
-  }
-}
-
-/**
- * Thrown when a required schema cannot be found.
- *
- * `SchemaStore.getByID` returns `null` for missing schemas. This error is for
- * core and admin paths that require a schema to proceed, such as decoding a
- * code whose schema ID is not registered. Support flows that only inspect a
- * stored record should call `getByID` and handle `null` themselves.
- */
-export class SchemaNotFoundError extends StoreError {
-  constructor(
-    message: string,
-    /** The schema ID that was not found. */
-    public readonly lookup: { readonly id: string },
-    options?: ErrorOptions | undefined,
-  ) {
-    super(message, options);
-    this.name = "SchemaNotFoundError";
-  }
-}
-
-/**
- * Thrown when attempting to redeem a code that has already been redeemed.
- */
-export class AlreadyRedeemedError extends StoreError {
-  constructor(
-    message: string,
-    public readonly id: string,
-    options?: ErrorOptions | undefined,
-  ) {
-    super(message, options);
-    this.name = "AlreadyRedeemedError";
-  }
-}
-
-/**
- * Thrown when a code fails structural validation before any authentication
- * check.
- *
- * Raised by codec implementations for malformed input. The store contract does
- * not define the code format, so the exact failures are codec-specific. Kept
- * separate from {@link InvalidTagError} so callers can treat malformed input
- * (likely a typo) differently from a failed MAC (likely forgery).
- */
-export class InvalidCodeError extends StoreError {
-  constructor(message: string, options?: ErrorOptions | undefined) {
-    super(message, options);
-    this.name = "InvalidCodeError";
-  }
-}
-
-/**
- * Thrown when a well-formed code fails its MAC check.
- *
- * Kept separate from {@link InvalidCodeError} so callers can track forged or
- * tampered codes independently from malformed input.
- */
-export class InvalidTagError extends StoreError {
-  constructor(message: string, options?: ErrorOptions | undefined) {
-    super(message, options);
-    this.name = "InvalidTagError";
-  }
-}
-
-const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-function validateField(field: DataField, schemaName: string, fieldNames: Set<string>): void {
-  const label = `Schema "${schemaName}" field "${field.name}"`;
-
-  if (!FIELD_NAME_PATTERN.test(field.name)) {
-    throw new StoreError(`${label}: field name must match ${FIELD_NAME_PATTERN.source}`);
-  }
-
-  if (fieldNames.has(field.name)) {
-    throw new StoreError(`${label}: duplicate field name`);
-  }
-  fieldNames.add(field.name);
-
-  switch (field.kind) {
-    case "int":
-      if (!Number.isInteger(field.bits) || field.bits < 1 || field.bits > MAX_INT_BITS) {
-        throw new StoreError(`${label}: int bits must be an integer from 1 to ${MAX_INT_BITS}`);
-      }
-      break;
-    case "bool": {
-      const extras = Object.keys(field).filter((key) => key !== "kind" && key !== "name");
-      if (extras.length > 0) {
-        throw new StoreError(`${label}: bool fields carry no extra metadata`);
-      }
-      break;
-    }
-    case "enum": {
-      if (field.values.length < 2) {
-        throw new StoreError(`${label}: enum requires at least two values`);
-      }
-
-      const seenValues = new Set<string>();
-      for (const value of field.values) {
-        if (typeof value !== "string" || value.trim().length === 0) {
-          throw new StoreError(`${label}: enum values must be non-blank strings`);
-        }
-        if (seenValues.has(value)) {
-          throw new StoreError(`${label}: enum values must be unique`);
-        }
-        seenValues.add(value);
-      }
-      break;
-    }
-    default:
-      throw new StoreError(
-        `${label}: unknown field kind "${String((field as { kind?: unknown }).kind)}"`,
-      );
-  }
-}
-
-/**
- * Validate a user-provided schema definition against the registration rules.
- *
- * Shared with `./core.ts`, which validates raw definitions at entry. A
- * {@link Schema} that came from a store has already been validated.
- *
- * Throws {@link StoreError} when the definition violates the rules documented
- * on {@link SchemaDef}.
- */
-export function validateSchemaDef(schemaDef: SchemaDef): void {
-  if (schemaDef.name.trim().length === 0) {
-    throw new StoreError("Schema name must not be blank");
-  }
-
-  if (schemaDef.fields.length === 0) {
-    throw new StoreError(`Schema "${schemaDef.name}" must define at least one field`);
-  }
-
-  const fieldNames = new Set<string>();
-  let totalBits = 0;
-  for (const field of schemaDef.fields) {
-    validateField(field, schemaDef.name, fieldNames);
-    totalBits += getFieldBits(field);
-  }
-
-  if (totalBits > MAX_SCHEMA_BITS) {
-    throw new StoreError(
-      `Schema "${schemaDef.name}" uses ${totalBits} payload bits; the maximum is ${MAX_SCHEMA_BITS}`,
-    );
-  }
 }
 
 /**
@@ -208,39 +56,101 @@ export abstract class AbstractSchemaStore implements SchemaStore {
 /**
  * Optional base class for {@link RedemptionStore} implementations.
  *
- * Provides a helper for constructing {@link Redemption} records with a
- * store-generated timestamp. Subclasses must implement the persistence and
- * atomicity semantics required by the store contract.
+ * This is the supported way to implement {@link RedemptionStore}:
+ * {@link RedemptionStore["redeem"]} authenticates the code with the core
+ * `verifyCode` helper and only then calls {@link persistRedemption}, so a code
+ * that fails verification never reaches storage. Implementing the interface
+ * directly would mean reproducing that verify-first ordering, the single
+ * `minDelayMs` floor over the whole call, and the atomic insert described
+ * below.
+ *
+ * Implementors must make {@link persistRedemption} atomic. Use the backend's
+ * own uniqueness guarantee, such as a primary key or `UNIQUE` constraint on the
+ * code id, so two concurrent redemptions cannot both insert. A
+ * `SELECT`-then-`INSERT` is not atomic across processes: only the in-memory
+ * reference implementation gets away with a read-then-write check, because it
+ * runs without an intervening `await`. Do not treat the `minDelayMs` option as
+ * a throttle: it is a timing-oracle defense, not a concurrency control.
  */
 export abstract class AbstractRedemptionStore<Extra = unknown> implements RedemptionStore<Extra> {
-  abstract redeem<T extends Schema>(
-    id: string,
+  /**
+   * The {@link RedemptionStore["redeem"]} method, with one floor covering
+   * verification, persistence, and every failure. See the interface for the
+   * full contract.
+   *
+   * `opts` is the fifth argument: pass `undefined` for `extra` to set it alone.
+   */
+  async redeem<T extends SchemaDef>(
     schema: T,
+    code: string,
+    secret: Secret,
+    extra?: Extra | undefined,
+    opts?: RedeemOptions | null,
+  ): Promise<Redemption<T, Extra>> {
+    return withMinDelay(opts?.minDelayMs, async () => {
+      const schemaID = resolveSchemaID(schema);
+      const verified = verifyCode(schema, code, secret, schemaID);
+
+      return this.persistRedemption(verified.id, schemaID, verified.data, extra);
+    });
+  }
+
+  /**
+   * Persist a verified code and return its stored record.
+   *
+   * Called only after the code has passed its tag check, so implementations
+   * must not verify again: they own uniqueness, not authenticity. They must not
+   * apply their own `minDelayMs` floor either: {@link RedemptionStore["redeem"]}
+   * owns the single floor for the whole call.
+   */
+  protected abstract persistRedemption<T extends SchemaDef>(
+    id: string,
+    schemaID: string,
     data: RedemptionData<T>,
     extra?: Extra | undefined,
   ): Promise<Redemption<T, Extra>>;
 
   abstract isRedeemed(id: string): Promise<boolean>;
 
-  abstract getRedemption<T extends Schema>(
+  /**
+   * Typed read: look up a redemption and confirm it belongs to `schema`.
+   *
+   * Shared with every implementation, which only supplies the untyped
+   * `getRedemptionByID` lookup. The assertion below is sound under the store
+   * contract: the stored `schemaID` matched and `schema` is expected to be a
+   * store-returned {@link Schema}, so only a forged id outside that contract
+   * could make the stored data shape differ.
+   */
+  async getRedemption<T extends Schema>(
     id: string,
     schema: T,
-  ): Promise<Redemption<T, Extra> | null>;
+  ): Promise<Redemption<T, Extra> | null> {
+    const redemption = await this.getRedemptionByID(id);
+    if (redemption === null || redemption.schemaID !== schema.id) {
+      return null;
+    }
+
+    return redemption as Redemption<T, Extra>;
+  }
 
   abstract getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null>;
 
   /**
    * Build a {@link Redemption} record with a store-generated timestamp.
+   *
+   * Implementers can return the result straight from {@link persistRedemption}:
+   * a record typed by a concrete schema is assignable to the untyped
+   * {@link Redemption} shape that lookups use, so no assertion is needed.
    */
-  protected makeRedemption<T extends Schema>(
+  protected makeRedemption<T extends SchemaDef>(
     id: string,
-    schema: T,
+    schemaID: string,
     data: RedemptionData<T>,
     extra?: Extra | undefined,
   ): Redemption<T, Extra> {
     return {
       id,
-      schemaID: schema.id,
+      schemaID,
       redeemedAt: new Date(),
       data,
       ...(extra === undefined ? {} : { extra }),

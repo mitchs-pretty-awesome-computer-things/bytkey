@@ -1,10 +1,12 @@
 /**
  * Core redemption types and the {@link RedemptionStore} contract.
  *
- * Encoding/decoding logic lives in BytKey core, outside the store abstraction.
- * The store only owns atomic persistence and lookup of redemption records.
+ * Encoding/decoding and tag verification live in BytKey core. The store owns
+ * the verified redeem path: it authenticates the code, then atomically persists
+ * and looks up redemption records.
  */
 
+import type { Secret } from "./core.ts";
 import type { BoolField, DataField, EnumField, IntField, Schema, SchemaDef } from "./schema.ts";
 
 /**
@@ -34,7 +36,7 @@ export type RedemptionData<T extends SchemaDef> = {
  * store generates the timestamp at the moment the redemption succeeds.
  * Connectors may store richer metadata via the optional `extra` payload.
  */
-export interface Redemption<T extends Schema, Extra = unknown> {
+export interface Redemption<T extends SchemaDef, Extra = unknown> {
   /** The unique code id that was redeemed. */
   readonly id: string;
 
@@ -47,8 +49,34 @@ export interface Redemption<T extends Schema, Extra = unknown> {
   /** Decoded data values by field name, typed to the schema. */
   readonly data: RedemptionData<T>;
 
-  /** Optional implementation-specific metadata attached at redemption time. */
+  /**
+   * Optional implementation-specific metadata attached at redemption time.
+   *
+   * The field is absent when `redeem` was called without an `extra` value, and
+   * present as `extra: null` when `null` was passed. `Extra` defaults to
+   * `unknown`, so narrow it before using the value.
+   */
   readonly extra?: Extra;
+}
+
+/**
+ * Options for {@link RedemptionStore["redeem"]}.
+ */
+export interface RedeemOptions {
+  /**
+   * Minimum wall-clock time a redeem call takes, in milliseconds. Defaults to
+   * 0.
+   *
+   * The floor covers the whole path: verification, persistence, and every
+   * failure, so a slow response tells a caller nothing about which path was
+   * taken. It is an oracle defense, not a throttle: use it for remote callers,
+   * not for concurrency control.
+   *
+   * Must be a finite, non-negative number: an invalid value makes
+   * {@link RedemptionStore["redeem"]} throw {@link RangeError} before the timer
+   * starts, so the floor does not apply to that throw.
+   */
+  readonly minDelayMs?: number;
 }
 
 /**
@@ -56,21 +84,58 @@ export interface Redemption<T extends Schema, Extra = unknown> {
  *
  * Every redemption is associated with the schema that defines its data shape.
  * Implementations must guarantee that two concurrent calls to
- * {@link RedemptionStore.redeem} for the same `id` cannot both succeed.
+ * {@link RedemptionStore["redeem"]} for the same `id` cannot both succeed.
  * The second call must reject with an already-redeemed error.
+ *
+ * `Extra` is the implementation-specific metadata carried on redemption
+ * records, defaulting to `unknown`, so narrow it per store or per read before
+ * using a value. `undefined` means no metadata was supplied, while `null` is a
+ * stored value.
+ *
+ * Implement this interface through `AbstractRedemptionStore`, which owns the
+ * verified path. Implementing it directly means reproducing that path exactly:
+ * authenticate the code before any write, resolve the schema ID once, apply a
+ * single {@link RedeemOptions.minDelayMs} floor over the whole call, and insert
+ * atomically.
  */
 export interface RedemptionStore<Extra = unknown> {
   /**
-   * Atomically redeem a code.
+   * Verify a code and atomically redeem it.
    *
-   * Stores a {@link Redemption} record with a store-generated timestamp and
-   * returns it. If `id` has already been redeemed, the call rejects.
+   * Authenticity is checked before anything is written. A malformed code
+   * throws `InvalidCodeError`; a well-formed code with a bad tag, the wrong
+   * secret, or a different schema throws `InvalidTagError`. Neither writes a
+   * record. An invalid raw {@link SchemaDef} throws `StoreError` when the
+   * schema ID is resolved, before the code is read and before any write, and
+   * the floor still covers that throw.
+   *
+   * Checks run in a fixed order. `minDelayMs` is validated first, so an invalid
+   * value throws {@link RangeError} even when `schema` is also invalid.
+   * Verification runs before the store check, so an already-redeemed code
+   * submitted with the wrong secret throws `InvalidTagError` rather than an
+   * already-redeemed error.
+   *
+   * A verified code is persisted once and returned with a store-generated
+   * timestamp. Redeeming the same id again rejects, leaving the first record
+   * untouched.
+   *
+   * `schema` accepts a registered {@link Schema} or a raw {@link SchemaDef}.
+   * A raw definition is validated at entry, while a registered schema is
+   * trusted and its `id` is used as-is: pass one obtained from `SchemaStore`,
+   * not one built ad hoc, because a forged id bypasses validation by design.
+   * That is the same trust model as `verify`.
+   *
+   * `extra` is stored as given: `undefined` omits it from the record, while
+   * `null` is stored as `extra: null`. To pass `opts` without an `extra` value,
+   * pass `undefined` for `extra` explicitly; the fourth argument is always
+   * `extra`. Passing `null` for `opts` uses the defaults.
    */
-  redeem<T extends Schema>(
-    id: string,
+  redeem<T extends SchemaDef>(
     schema: T,
-    data: RedemptionData<T>,
-    extra?: Extra,
+    code: string,
+    secret: Secret,
+    extra?: Extra | undefined,
+    opts?: RedeemOptions | null,
   ): Promise<Redemption<T, Extra>>;
 
   /** Return `true` if the code has already been redeemed. */

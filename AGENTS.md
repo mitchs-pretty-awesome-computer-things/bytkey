@@ -10,8 +10,9 @@
 
 - `src/schema.ts` — schema field types and the `SchemaStore` contract.
 - `src/redemption.ts` — redemption types and the `RedemptionStore` contract.
-- `src/connector.ts` — connector bundle and shared errors.
-- `src/util/` — shared helpers such as schema ID generation.
+- `src/connector.ts` — connector bundle and store base classes.
+- `src/errors.ts` — shared store and code error types.
+- `src/util/` — shared helpers such as schema ID generation and validation.
 - `src/connectors/` — reference store implementations (in-memory).
 
 ## Development
