@@ -5,7 +5,7 @@
     "": {
       "name": "@mpact/bytkey",
       "dependencies": {
-        "@mpact/mulsid": "0.2.0",
+        "@mpact/mulsid": "0.2.1",
       },
       "devDependencies": {
         "@types/node": "26.1.1",
@@ -85,7 +85,7 @@
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
 
-    "@mpact/mulsid": ["@mpact/mulsid@0.2.0", "", { "peerDependencies": { "typescript": "^5" } }, "sha512-H/WrWqAM6vb7HXM5D0nKFzAxEfVeKZCZ5dYTug6cFL9L+qvuv5DTqqkqInMZQuwp/czA2P0q1uZPQ8yq+vO49Q=="],
+    "@mpact/mulsid": ["@mpact/mulsid@0.2.1", "", {}, "sha512-hEmf38a0hujONBxFY2mwS0CqrodSORekkfSx1g0/uLbOAVCRr/yyyCRkHKQTuy8GK/0dy9pV8YRBSgc9tPHHKA=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.1.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1", "@emnapi/runtime": "^1.7.1" } }, "sha512-ZLv/JdUfkvOy9eCnnBaGfiO+XimbjebAeO+MRQqD/B+FR1tnRN0tpKSJHRbE8sFfS6aqsXZ67TQjfwfsxULVbg=="],
 
