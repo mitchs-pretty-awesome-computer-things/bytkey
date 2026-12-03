@@ -1,3 +1,4 @@
+import { cp } from "node:fs/promises";
 import { defineConfig } from "tsup";
 
 type TsupConfig = ReturnType<typeof defineConfig>;
@@ -19,6 +20,16 @@ const config: TsupConfig = defineConfig({
   dts: true,
   clean: true,
   sourcemap: true,
+  // Keep `node:` prefixes: esbuild leaves bare `sqlite` untouched, so stripping
+  // the prefix would turn `node:sqlite` into a package import at runtime.
+  removeNodeProtocol: false,
+  // Ship each connector's migration SQL at the path the bundled code resolves
+  // relative to its own module URL. publicDir can only copy to the outDir root.
+  onSuccess: async () => {
+    await cp("src/connectors/sqlite/migrations", "dist/connectors/sqlite/migrations", {
+      recursive: true,
+    });
+  },
 });
 
 export default config;

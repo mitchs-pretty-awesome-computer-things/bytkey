@@ -164,12 +164,52 @@ export interface RedemptionStore<Extra = unknown> {
 }
 
 /**
+ * Options for {@link QueryableRedemptionStore["listRedemptions"]}.
+ */
+export interface ListRedemptionsOptions {
+  /**
+   * Maximum number of records to return. Defaults to no limit.
+   *
+   * Must be a non-negative integer: any other value makes
+   * {@link QueryableRedemptionStore["listRedemptions"]} throw {@link RangeError}.
+   */
+  readonly limit?: number;
+
+  /**
+   * Number of records to skip after ordering. Defaults to 0.
+   *
+   * Must be a non-negative integer: any other value makes
+   * {@link QueryableRedemptionStore["listRedemptions"]} throw {@link RangeError}.
+   */
+  readonly offset?: number;
+
+  /**
+   * Sort direction for `redeemedAt`. Defaults to `asc`, oldest first.
+   *
+   * Records that share a `redeemedAt` are ordered by code id in the same
+   * direction, so `desc` is the exact reverse of `asc`.
+   */
+  readonly order?: "asc" | "desc";
+}
+
+/**
  * Optional extension for backends that can enumerate redemption records.
  *
  * Admin/debug tooling can use this without forcing minimal implementations to
  * support listing.
  */
 export interface QueryableRedemptionStore<Extra = unknown> extends RedemptionStore<Extra> {
-  /** Return all stored redemptions in an implementation-defined order. */
-  listRedemptions(): Promise<ReadonlyArray<Redemption<Schema, Extra>>>;
+  /**
+   * List stored redemptions ordered by redemption time.
+   *
+   * Records are ordered by `redeemedAt`, then by code id in the same direction,
+   * which makes the order total and stable. `offset` is applied before `limit`.
+   *
+   * `limit` and `offset` must be non-negative integers; anything else throws
+   * {@link RangeError} before the store is read. Passing no options lists every
+   * record, oldest first.
+   */
+  listRedemptions(
+    options?: ListRedemptionsOptions,
+  ): Promise<ReadonlyArray<Redemption<Schema, Extra>>>;
 }

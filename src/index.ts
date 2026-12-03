@@ -11,6 +11,7 @@ export type {
 
 export type {
   FieldValue,
+  ListRedemptionsOptions,
   QueryableRedemptionStore,
   RedeemOptions,
   Redemption,

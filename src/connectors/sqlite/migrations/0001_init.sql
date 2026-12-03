@@ -1,0 +1,13 @@
+CREATE TABLE IF NOT EXISTS schemas (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  definition TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS redemptions (
+  id TEXT PRIMARY KEY,
+  schemaID TEXT NOT NULL,
+  data TEXT NOT NULL,
+  extra TEXT,
+  redeemedAt INTEGER NOT NULL
+);
