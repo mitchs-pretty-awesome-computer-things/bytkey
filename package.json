@@ -25,6 +25,10 @@
       "types": "./dist/connectors/in-memory.d.ts",
       "import": "./dist/connectors/in-memory.js"
     },
+    "./sqlite": {
+      "types": "./dist/connectors/sqlite.d.ts",
+      "import": "./dist/connectors/sqlite.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -54,6 +58,6 @@
     "vitest": "4.1.9"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   }
 }

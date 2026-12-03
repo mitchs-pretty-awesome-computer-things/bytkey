@@ -11,11 +11,13 @@ export type {
 
 export type {
   FieldValue,
+  ListRedemptionsOptions,
   QueryableRedemptionStore,
   RedeemOptions,
   Redemption,
   RedemptionData,
   RedemptionStore,
+  SortOrder,
 } from "./redemption.ts";
 
 export {

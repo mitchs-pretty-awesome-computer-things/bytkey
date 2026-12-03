@@ -11,7 +11,13 @@ import {
   type BytKeyConnector,
 } from "../connector.ts";
 import { AlreadyRedeemedError } from "../errors.ts";
-import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../redemption.ts";
+import {
+  type ListRedemptionsOptions,
+  type QueryableRedemptionStore,
+  type Redemption,
+  type RedemptionData,
+  resolveListRedemptionsOptions,
+} from "../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
 
 /**
@@ -87,9 +93,39 @@ export class InMemoryRedemptionStore<Extra = unknown>
     return redemption === undefined ? null : copyRedemption(redemption);
   }
 
-  async listRedemptions(): Promise<ReadonlyArray<Redemption<Schema, Extra>>> {
-    return Array.from(this.#redemptions.values(), (redemption) => copyRedemption(redemption));
+  async listRedemptions(
+    options?: ListRedemptionsOptions,
+  ): Promise<ReadonlyArray<Redemption<Schema, Extra>>> {
+    const { limit, offset, order } = resolveListRedemptionsOptions(options);
+    const direction = order === "desc" ? -1 : 1;
+    const ordered = Array.from(this.#redemptions.values()).toSorted(
+      (a, b) => compareRedemptions(a, b) * direction,
+    );
+    const page =
+      limit === undefined ? ordered.slice(offset) : ordered.slice(offset, offset + limit);
+
+    return page.map((redemption) => copyRedemption(redemption));
   }
+}
+
+/**
+ * Compare two records by `redeemedAt`, then by code id.
+ *
+ * Code ids are unique, so the order is total: reversing the comparator gives
+ * the exact reverse sequence rather than an unstable reordering of ties.
+ */
+function compareRedemptions(a: Redemption<Schema>, b: Redemption<Schema>): number {
+  const delta = a.redeemedAt.getTime() - b.redeemedAt.getTime();
+
+  if (delta !== 0) {
+    return delta;
+  }
+
+  if (a.id < b.id) {
+    return -1;
+  }
+
+  return a.id > b.id ? 1 : 0;
 }
 
 /**
