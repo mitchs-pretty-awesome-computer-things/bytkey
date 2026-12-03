@@ -40,7 +40,7 @@ const VERSION_RECORD_SQL = `INSERT OR IGNORE INTO bytkey_migrations (version, ap
 
 const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:primary key|unique) constraint failed/i;
 
-const BUSY_VIOLATION_MESSAGE: RegExp = /database is (?:locked|busy)/i;
+const BUSY_VIOLATION_MESSAGE: RegExp = /database.* (?:locked|busy)/i;
 
 let cachedMigrationDDL: string | undefined;
 
@@ -75,7 +75,10 @@ function readMigrationDDL(): string {
  * The SQLite migration: the shipped DDL followed by the version record.
  *
  * This is the single definition {@link migrate} applies, so running it with a
- * custom runner leaves the database in the same state.
+ * custom runner leaves the database in the same state. The result is one
+ * multi-statement string, so the runner must accept exec-style multi-statement
+ * input. A single-statement runner can split it on `;`, which is safe for this
+ * payload because it holds no semicolons inside strings or triggers.
  */
 export function sqliteSchemaSQL(): string {
   return `${readMigrationDDL().trimEnd()}\n\n${VERSION_RECORD_SQL}\n`;
@@ -86,12 +89,13 @@ export function sqliteSchemaSQL(): string {
  *
  * Applies {@link sqliteSchemaSQL} and verifies the required tables and version
  * in one transaction, so a failure rolls back and leaves the database exactly
- * as it was. Idempotent: a database already at the current schema version is
- * left untouched. A database recorded at a newer version is rejected, since
- * this library cannot know its shape.
+ * as it was. Idempotent: a database already at the current schema version with
+ * the required tables is left untouched. A database recorded at a newer version
+ * is rejected before any write, since this library cannot know its shape.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
+  ensureBusyTimeout(db);
 
   const version = readSchemaVersion(db);
 
@@ -99,23 +103,50 @@ export function migrate(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
-  db.exec("BEGIN");
+  if (version === SCHEMA_VERSION && hasRequiredTables(db)) {
+    return;
+  }
+
+  try {
+    db.exec("BEGIN");
+  } catch (error) {
+    throw new StoreError(
+      "Could not start the BytKey SQLite migration transaction. The connection is already in a transaction.",
+      { cause: error },
+    );
+  }
 
   try {
     db.exec(sqliteSchemaSQL());
     assertMigrated(db);
     db.exec("COMMIT");
   } catch (error) {
-    db.exec("ROLLBACK");
+    rollbackQuietly(db);
 
     if (error instanceof StoreError) {
       throw error;
+    }
+
+    if (isBusyError(error)) {
+      throw busyStoreError(error);
     }
 
     throw new StoreError(
       `Could not apply the BytKey SQLite migration for schema version ${SCHEMA_VERSION}. Existing tables may use an incompatible shape.`,
       { cause: error },
     );
+  }
+}
+
+/**
+ * Roll back the migration transaction without masking the failure that brought
+ * us here, since SQLite may already have ended it.
+ */
+function rollbackQuietly(db: DatabaseSync): void {
+  try {
+    db.exec("ROLLBACK");
+  } catch {
+    // Keep the original error when the transaction is already gone.
   }
 }
 
@@ -159,6 +190,9 @@ function assertDatabaseSync(value: unknown, context: string): asserts value is D
 
 /**
  * Rebuild a schema record from its stored row.
+ *
+ * Stored rows are trusted as this connector wrote them: a damaged or tampered
+ * row is not validated and may throw a raw error while being rebuilt.
  */
 function rowToSchema(row: Record<string, SQLOutputValue>): Schema {
   const definition: SchemaDef = JSON.parse(String(row.definition));
@@ -170,7 +204,9 @@ function rowToSchema(row: Record<string, SQLOutputValue>): Schema {
  * Rebuild a redemption record from its stored values.
  *
  * A `null` `extra` column means no extra was supplied, while a JSON `null`
- * means `null` was stored as the value.
+ * means `null` was stored as the value. Stored rows are trusted as this
+ * connector wrote them: a damaged or tampered row is not validated and may
+ * throw a raw error while being rebuilt.
  */
 function rowToRedemption<T extends SchemaDef, Extra>(
   row: Record<string, SQLOutputValue>,
@@ -245,7 +281,9 @@ const REQUIRED_TABLES: ReadonlyArray<string> = ["schemas", "redemptions", "bytke
 
 /**
  * Check that the tables exist, so a database left by another version fails
- * here instead of at the first write. Column shapes are out of scope.
+ * here instead of at the first write. Only names are checked: a hand-altered
+ * column layout is out of scope and surfaces as a raw SQLite error at query
+ * time.
  */
 function hasRequiredTables(db: DatabaseSync): boolean {
   const statement = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
@@ -451,7 +489,7 @@ export interface SqliteConnector<Extra = unknown> extends BytKeyConnector {
   readonly redemptionStore: SqliteRedemptionStore<Extra>;
 
   /**
-   * Close the connector-owned database.
+   * Close the connector-owned database. Calling it more than once is a no-op.
    *
    * Throws {@link StoreError} when the connector wraps an external database,
    * which the caller owns.
@@ -513,8 +551,14 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  *
  * The database must already be migrated: call {@link migrate} or apply the SQL
  * from {@link sqliteSchemaSQL} first. The connector never runs DDL, even for a
- * connection it owns. For an in-memory database, build the connection yourself
- * so you can migrate it before connecting:
+ * connection it owns.
+ *
+ * Only the write paths map busy and locked failures to {@link StoreError}.
+ * Reads, and any failure that is not busy or a unique violation, surface the
+ * driver's raw error, including under contention or on a closed connection.
+ *
+ * For an in-memory database, build the connection yourself so you can migrate
+ * it before connecting:
  *
  * ```ts
  * const db = new DatabaseSync(":memory:");
@@ -540,6 +584,8 @@ export function sqliteConnector<Extra = unknown>(
     throw error;
   }
 
+  let closed = false;
+
   return {
     schemaStore: new SqliteSchemaStore(db),
     redemptionStore: new SqliteRedemptionStore<Extra>(db),
@@ -550,7 +596,12 @@ export function sqliteConnector<Extra = unknown>(
         );
       }
 
+      if (closed) {
+        return;
+      }
+
       db.close();
+      closed = true;
     },
   };
 }

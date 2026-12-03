@@ -186,7 +186,7 @@ describe("sqlite migrations", () => {
     expect(() => sqliteConnector({ db })).toThrow(/schema version 2/);
   });
 
-  it("rejects a newer schema version before executing any SQL", () => {
+  it("rejects a newer schema version before BEGIN or any write", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
     db.exec("CREATE TABLE bytkey_migrations (version INTEGER PRIMARY KEY, appliedAt INTEGER)");
@@ -194,7 +194,13 @@ describe("sqlite migrations", () => {
     const exec = vi.spyOn(db, "exec");
 
     expect(() => migrate(db)).toThrow(/schema version 2/);
-    expect(exec).not.toHaveBeenCalled();
+    expect(
+      exec.mock.calls.some(
+        ([sql]) =>
+          typeof sql === "string" &&
+          /^\s*(?:BEGIN|CREATE|INSERT|UPDATE|DELETE|DROP|ALTER)\b/i.test(sql),
+      ),
+    ).toBe(false);
   });
 
   it("rejects tables whose schema version was not recorded and re-applies it", () => {
@@ -207,6 +213,22 @@ describe("sqlite migrations", () => {
 
     migrate(db);
     expect(() => sqliteConnector({ db })).not.toThrow();
+  });
+
+  it("rejects migrating inside an existing transaction with StoreError", () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    db.exec("BEGIN");
+
+    try {
+      expect(() => migrate(db)).toThrow(StoreError);
+      expect(() => migrate(db)).toThrow(/already in a transaction/);
+      expect(
+        db.prepare("SELECT count(*) AS count FROM sqlite_master WHERE type = 'table'").get(),
+      ).toEqual({ count: 0 });
+    } finally {
+      db.exec("ROLLBACK");
+    }
   });
 
   it("rolls back every change when a migration fails partway", () => {
@@ -295,6 +317,17 @@ describe("sqlite connection lifecycle", () => {
       first.close();
       second.close();
     }
+  });
+
+  it("closes an owned database more than once without throwing", () => {
+    const filename = tempDatabasePath();
+    const migrationConnection = new DatabaseSync(filename);
+    databases.push(migrationConnection);
+    migrate(migrationConnection);
+
+    const connector = sqliteConnector({ filename });
+    connector.close();
+    expect(() => connector.close()).not.toThrow();
   });
 
   it("refuses to close a caller-owned database", async () => {
@@ -413,4 +446,33 @@ describe("sqlite constraint mapping", () => {
     expect(error.id).toBe(decode(conformanceSchema, code).id);
     expect(error.cause).toBe(failure);
   });
+});
+
+describe("sqlite busy mapping", () => {
+  it.each(["database is locked", "database is busy", "database table is locked"])(
+    "maps %s to StoreError",
+    async (message) => {
+      const failure = new Error(message);
+      const db = {
+        prepare: () => ({
+          run: () => {
+            throw failure;
+          },
+        }),
+      } as unknown as DatabaseSync;
+      const store = new SqliteRedemptionStore(db);
+      const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+
+      const error: unknown = await store
+        .redeem(conformanceSchema, code, conformanceSecret)
+        .catch((reason: unknown) => reason);
+
+      if (!(error instanceof StoreError)) {
+        throw new Error(`expected StoreError, received ${String(error)}`);
+      }
+
+      expect(error.cause).toBe(failure);
+      expect(error.message).toMatch(/locked/);
+    },
+  );
 });
