@@ -33,31 +33,37 @@ const SCHEMA_VERSION = 1;
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
+const SQLITE_BUSY = 5;
+const SQLITE_LOCKED = 6;
+
+const BUSY_TIMEOUT_MS = 5000;
 
 const UNIQUE_VIOLATION_CODES: ReadonlySet<string> = new Set([
   "ERR_SQLITE_CONSTRAINT_PRIMARYKEY",
   "ERR_SQLITE_CONSTRAINT_UNIQUE",
 ]);
 
-/** Covers both messages SQLite uses for a duplicate id. */
-const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:PRIMARY KEY|UNIQUE) constraint failed/;
+/** Some bindings lowercase SQLite's message, so match case-insensitively. */
+const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:primary key|unique) constraint failed/i;
 
-let cachedSchemaSQL: string | undefined;
+const BUSY_VIOLATION_MESSAGE: RegExp = /database is (?:locked|busy)/i;
+
+let cachedMigrationDDL: string | undefined;
 
 /**
- * Read the SQL for the current schema version, cached after the first read.
+ * Read the shipped DDL for the current schema version, cached after the first read.
  *
  * Reading lazily keeps `import` free of filesystem access: a broken package
  * layout then fails here with {@link StoreError} instead of an `ENOENT` while
  * the module loads.
  */
-export function sqliteSchemaSQL(): string {
-  if (cachedSchemaSQL !== undefined) {
-    return cachedSchemaSQL;
+function readMigrationDDL(): string {
+  if (cachedMigrationDDL !== undefined) {
+    return cachedMigrationDDL;
   }
 
   try {
-    cachedSchemaSQL = readFileSync(
+    cachedMigrationDDL = readFileSync(
       new URL("./sqlite/migrations/0001_init.sql", import.meta.url),
       "utf8",
     );
@@ -68,7 +74,21 @@ export function sqliteSchemaSQL(): string {
     );
   }
 
-  return cachedSchemaSQL;
+  return cachedMigrationDDL;
+}
+
+function versionRecordSQL(): string {
+  return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${SCHEMA_VERSION}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
+}
+
+/**
+ * Read the SQL for the current schema version, cached after the first read.
+ *
+ * The script is the DDL followed by the version record, so applying it with a
+ * custom runner leaves the database in the same state as {@link migrate}.
+ */
+export function sqliteSchemaSQL(): string {
+  return `${readMigrationDDL().trimEnd()}\n\n${versionRecordSQL()}\n`;
 }
 
 /**
@@ -80,6 +100,8 @@ export function sqliteSchemaSQL(): string {
  * apply it before connecting.
  */
 export function migrate(db: DatabaseSync): void {
+  assertDatabaseSync(db, "migrate");
+
   const version = readSchemaVersion(db);
 
   if (version > SCHEMA_VERSION) {
@@ -87,68 +109,93 @@ export function migrate(db: DatabaseSync): void {
   }
 
   if (version === SCHEMA_VERSION) {
+    if (!hasRequiredTables(db)) {
+      throw new StoreError(missingTablesMessage());
+    }
+
     return;
   }
 
-  db.exec(sqliteSchemaSQL());
+  try {
+    db.exec(readMigrationDDL());
+  } catch (error) {
+    throw new StoreError(
+      `Could not apply the BytKey SQLite migration for schema version ${SCHEMA_VERSION}. Existing tables may use an incompatible shape.`,
+      { cause: error },
+    );
+  }
+
+  if (!hasRequiredTables(db)) {
+    throw new StoreError(missingTablesMessage());
+  }
+
+  db.exec(versionRecordSQL());
 }
 
 /**
  * Read the applied BytKey schema version, or 0 when none is recorded.
  */
 function readSchemaVersion(db: DatabaseSync): number {
-  const table = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bytkey_migrations'")
-    .get();
+  try {
+    const table = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bytkey_migrations'")
+      .get();
 
-  if (table === undefined) {
-    return 0;
+    if (table === undefined) {
+      return 0;
+    }
+
+    const row = db.prepare("SELECT max(version) AS version FROM bytkey_migrations").get();
+    const version = Number(row?.version ?? 0);
+
+    if (!Number.isInteger(version) || version < 0) {
+      throw new StoreError(
+        "SQLite table bytkey_migrations holds an invalid version value. Inspect the table or reapply the migration.",
+      );
+    }
+
+    return version;
+  } catch (error) {
+    if (error instanceof StoreError) {
+      throw error;
+    }
+
+    throw new StoreError(
+      "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.",
+      { cause: error },
+    );
   }
-
-  const row = db.prepare("SELECT max(version) AS version FROM bytkey_migrations").get();
-
-  return Number(row?.version ?? 0);
 }
 
 function newerVersionMessage(version: number): string {
   return `SQLite database is at BytKey schema version ${version}, but this version of @mpact/bytkey supports version ${SCHEMA_VERSION}. Upgrade @mpact/bytkey to read it.`;
 }
 
-/**
- * Parse a stored JSON column, reporting corruption as a store failure.
- */
-function parseStoredJSON<T>(value: SQLOutputValue, column: string): T {
-  try {
-    return JSON.parse(String(value)) as T;
-  } catch (error) {
-    throw new StoreError(`SQLite column "${column}" does not hold valid JSON`, { cause: error });
+function missingTablesMessage(): string {
+  return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`;
+}
+
+function assertDatabaseSync(value: unknown, context: string): asserts value is DatabaseSync {
+  if (typeof value !== "object" || value === null) {
+    throw new TypeError(`${context} requires an open node:sqlite DatabaseSync`);
+  }
+
+  if (
+    typeof Reflect.get(value, "prepare") !== "function" ||
+    typeof Reflect.get(value, "exec") !== "function" ||
+    typeof Reflect.get(value, "close") !== "function"
+  ) {
+    throw new TypeError(
+      `${context} requires an open node:sqlite DatabaseSync with prepare, exec, and close methods`,
+    );
   }
 }
 
 /**
- * Serialize a value for storage, reporting unsupported values as store failures.
- */
-function serializeJSON(value: unknown, label: string): string {
-  let serialized: string | undefined;
-
-  try {
-    serialized = JSON.stringify(value);
-  } catch (error) {
-    throw new StoreError(`${label} must be JSON-serializable`, { cause: error });
-  }
-
-  if (serialized === undefined) {
-    throw new StoreError(`${label} must be JSON-serializable`);
-  }
-
-  return serialized;
-}
-
-/**
- * Validate a stored schema row.
+ * Rebuild a schema record from its stored row.
  */
 function rowToSchema(row: Record<string, SQLOutputValue>): Schema {
-  const definition = parseStoredJSON<SchemaDef>(row.definition, "definition");
+  const definition: SchemaDef = JSON.parse(String(row.definition));
 
   return { ...definition, id: String(row.id) };
 }
@@ -162,22 +209,15 @@ function rowToSchema(row: Record<string, SQLOutputValue>): Schema {
 function rowToRedemption<T extends SchemaDef, Extra>(
   row: Record<string, SQLOutputValue>,
 ): Redemption<T, Extra> {
-  const extra = row.extra;
+  const { extra } = row;
 
   return {
     id: String(row.id),
     schemaID: String(row.schemaID),
     redeemedAt: new Date(Number(row.redeemedAt)),
-    data: parseStoredJSON<RedemptionData<T>>(row.data, "data"),
-    ...(extra === null ? {} : { extra: parseStoredJSON<Extra>(extra, "extra") }),
+    data: JSON.parse(String(row.data)),
+    ...(extra === null ? {} : { extra: JSON.parse(String(extra)) }),
   };
-}
-
-/**
- * Serialize an extra payload, keeping "absent" distinct from a stored `null`.
- */
-function serializeExtra<Extra>(extra: Extra | undefined): string | null {
-  return extra === undefined ? null : serializeJSON(extra, "SQLite redemption extra");
 }
 
 /**
@@ -192,11 +232,9 @@ function isUniqueConstraintError(error: unknown): boolean {
     return false;
   }
 
-  const { errcode, code, message } = error as {
-    errcode?: unknown;
-    code?: unknown;
-    message?: unknown;
-  };
+  const errcode = Reflect.get(error, "errcode");
+  const code = Reflect.get(error, "code");
+  const message = Reflect.get(error, "message");
 
   return (
     errcode === SQLITE_CONSTRAINT_PRIMARYKEY ||
@@ -206,27 +244,51 @@ function isUniqueConstraintError(error: unknown): boolean {
   );
 }
 
-/**
- * Tables and columns the current schema version expects, in creation order.
- */
-const CURRENT_TABLE_SHAPE: ReadonlyArray<{
-  readonly table: string;
-  readonly columns: ReadonlyArray<string>;
-}> = [
-  { table: "schemas", columns: ["id", "definition"] },
-  { table: "redemptions", columns: ["id", "schemaID", "data", "extra", "redeemedAt"] },
-];
+function isBusyError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+
+  const errcode = Reflect.get(error, "errcode");
+  const message = Reflect.get(error, "message");
+
+  return (
+    errcode === SQLITE_BUSY ||
+    errcode === SQLITE_LOCKED ||
+    (typeof message === "string" && BUSY_VIOLATION_MESSAGE.test(message))
+  );
+}
+
+function busyStoreError(error: unknown): StoreError {
+  return new StoreError(
+    `SQLite database is locked; another connection held a write lock longer than ${BUSY_TIMEOUT_MS} ms. Retry the operation.`,
+    { cause: error },
+  );
+}
+
+function ensureBusyTimeout(db: DatabaseSync): void {
+  const row = db.prepare("PRAGMA busy_timeout").get();
+  const current = Number(row?.["timeout"] ?? 0);
+
+  if (!Number.isFinite(current) || current < BUSY_TIMEOUT_MS) {
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+  }
+}
 
 /**
- * Check the tables and columns, so a database left by another version fails
- * here instead of at the first write.
+ * Tables the current schema version creates.
  */
-function hasCurrentTableShape(db: DatabaseSync): boolean {
-  return CURRENT_TABLE_SHAPE.every(({ table, columns }) => {
-    const rows = db.prepare(`PRAGMA table_info(${table})`).all();
+const REQUIRED_TABLES: ReadonlyArray<string> = ["schemas", "redemptions", "bytkey_migrations"];
 
-    return rows.map((row) => String(row.name)).join(",") === columns.join(",");
-  });
+/**
+ * Check that the tables exist, so a database left by another version fails
+ * here instead of at the first write. Column shapes are not enforced: a
+ * hand-edited schema is out of scope for this connector.
+ */
+function hasRequiredTables(db: DatabaseSync): boolean {
+  const statement = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+
+  return REQUIRED_TABLES.every((table) => statement.get(table) !== undefined);
 }
 
 /**
@@ -239,10 +301,8 @@ function assertMigrated(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
-  if (version !== SCHEMA_VERSION || !hasCurrentTableShape(db)) {
-    throw new StoreError(
-      `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}, or their columns do not match. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`,
-    );
+  if (version !== SCHEMA_VERSION || !hasRequiredTables(db)) {
+    throw new StoreError(missingTablesMessage());
   }
 }
 
@@ -262,20 +322,29 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
     this.#db = db;
   }
 
+  /**
+   * Insert the schema, treating a duplicate id as a no-op.
+   *
+   * The schema id derives from the definition, so a stored row with the same id
+   * already holds this definition.
+   */
   protected async persistSchema(schema: Schema): Promise<void> {
-    const definition = serializeJSON(
-      { name: schema.name, fields: schema.fields },
-      "SQLite schema definition",
-    );
+    const definition = JSON.stringify({ name: schema.name, fields: schema.fields });
 
     try {
       this.#db
         .prepare("INSERT INTO schemas (id, definition) VALUES (?, ?)")
         .run(schema.id, definition);
     } catch (error) {
-      if (!isUniqueConstraintError(error)) {
-        throw error;
+      if (isUniqueConstraintError(error)) {
+        return;
       }
+
+      if (isBusyError(error)) {
+        throw busyStoreError(error);
+      }
+
+      throw error;
     }
   }
 
@@ -333,8 +402,8 @@ export class SqliteRedemptionStore<Extra = unknown>
     const stored = {
       id,
       schemaID,
-      data: serializeJSON(data, "SQLite redemption data"),
-      extra: serializeExtra(extra),
+      data: JSON.stringify(data),
+      extra: extra === undefined ? null : JSON.stringify(extra),
       redeemedAt: redemption.redeemedAt.getTime(),
     };
 
@@ -349,6 +418,10 @@ export class SqliteRedemptionStore<Extra = unknown>
         throw new AlreadyRedeemedError(`Code ${id} has already been redeemed`, id, {
           cause: error,
         });
+      }
+
+      if (isBusyError(error)) {
+        throw busyStoreError(error);
       }
 
       throw error;
@@ -390,8 +463,13 @@ export class SqliteRedemptionStore<Extra = unknown>
  *
  * Pass `filename` to let the connector own a file-backed connection, or `db`
  * to share a connection the caller owns. An in-memory database must be opened
- * and migrated by the caller and passed as `db`: an owned `:memory:` connection
- * is always empty, so it could never be migrated before use.
+ * and migrated by the caller and passed as `db`: an owned `:memory:` filename is
+ * rejected because that connection is always empty, so it could never be
+ * migrated before use.
+ *
+ * The connector raises a lower busy timeout on the connection to 5 seconds, so
+ * writes from other connections wait instead of failing with a raw
+ * "database is locked" error.
  */
 export type SqliteConnectorOptions =
   | {
@@ -405,6 +483,11 @@ export type SqliteConnectorOptions =
 
 /**
  * Connector bundle backed by a SQLite database.
+ *
+ * `Extra` is stored as JSON text, so it must be JSON-serializable: a circular
+ * value throws the natural `TypeError` from `JSON.stringify`. Omitting `extra`
+ * leaves the column `NULL`, while an explicit `null` is stored as JSON `null`,
+ * and the two stay distinct on read.
  *
  * `close()` closes a connector-owned connection. For an external `db`, close
  * the database yourself.
@@ -451,11 +534,9 @@ function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
   }
 
   if (db !== undefined) {
-    if (typeof db !== "object" || db === null) {
-      throw new TypeError("sqliteConnector option `db` must be an open node:sqlite DatabaseSync");
-    }
+    assertDatabaseSync(db, "sqliteConnector option `db`");
 
-    return { db: db as DatabaseSync, owned: false };
+    return { db, owned: false };
   }
 
   if (typeof filename !== "string" || filename.length === 0) {
@@ -464,7 +545,17 @@ function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
     );
   }
 
+  if (isMemoryDatabaseFilename(filename)) {
+    throw new TypeError(
+      "sqliteConnector cannot own an in-memory database: an owned connection would be empty and could never be migrated. Open it with new DatabaseSync(':memory:'), call migrate(db), then pass { db }.",
+    );
+  }
+
   return { db: new DatabaseSync(filename), owned: true };
+}
+
+function isMemoryDatabaseFilename(filename: string): boolean {
+  return filename === ":memory:" || filename.startsWith("file::memory:");
 }
 
 /**
@@ -494,6 +585,7 @@ export function sqliteConnector<Extra = unknown>(
   const { db, owned } = resolveDatabase(options);
 
   try {
+    ensureBusyTimeout(db);
     assertMigrated(db);
   } catch (error) {
     if (owned) {

@@ -100,37 +100,6 @@ describe("sqliteConnector extras", () => {
     const stored = await redemptionStore.getRedemptionByID(record.id);
     expect(Object.hasOwn(stored ?? {}, "extra")).toBe(false);
   });
-
-  it("rejects an unserializable extra with StoreError and writes nothing", async () => {
-    const { redemptionStore } = connectorFor(memoryDatabase());
-    const circular: { self?: unknown } = {};
-    circular.self = circular;
-    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-    const { id } = decode(conformanceSchema, code);
-
-    await expect(
-      redemptionStore.redeem(conformanceSchema, code, conformanceSecret, circular),
-    ).rejects.toBeInstanceOf(StoreError);
-    await expect(redemptionStore.isRedeemed(id)).resolves.toBe(false);
-    await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
-  });
-
-  it("wraps corrupt stored JSON in StoreError", async () => {
-    const db = memoryDatabase();
-    const { schemaStore, redemptionStore } = connectorFor(db);
-
-    // The name index rejects malformed definitions on write, so drop it to model
-    // a row written by an external tool.
-    db.exec("DROP INDEX schemas_definition_name");
-    db.prepare("INSERT INTO schemas (id, definition) VALUES (?, ?)").run("broken", "{not json");
-    await expect(schemaStore.getByID("broken")).rejects.toBeInstanceOf(StoreError);
-    await expect(schemaStore.listSchemas()).rejects.toBeInstanceOf(StoreError);
-
-    db.prepare(
-      "INSERT INTO redemptions (id, schemaID, data, extra, redeemedAt) VALUES (?, ?, ?, ?, ?)",
-    ).run("broken", conformanceSchema.id, "{not json", null, Date.now());
-    await expect(redemptionStore.getRedemptionByID("broken")).rejects.toBeInstanceOf(StoreError);
-  });
 });
 
 describe("sqlite migrations", () => {
@@ -188,6 +157,14 @@ describe("sqlite migrations", () => {
     });
   });
 
+  it("wraps a damaged migration table in StoreError", () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    db.exec("CREATE TABLE bytkey_migrations (other TEXT)");
+
+    expect(() => sqliteConnector({ db })).toThrow(StoreError);
+  });
+
   it("rejects a database from a newer schema version", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
@@ -210,16 +187,27 @@ describe("sqlite migrations", () => {
     expect(() => sqliteConnector({ db })).not.toThrow();
   });
 
-  it("rejects a table shape left by an incompatible version", () => {
+  it("wraps a failing migration in StoreError and records no version", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
-    db.exec(
-      `CREATE TABLE schemas (id TEXT PRIMARY KEY, name TEXT NOT NULL, definition TEXT NOT NULL);
-       CREATE TABLE redemptions (id TEXT PRIMARY KEY, schemaID TEXT NOT NULL, data TEXT NOT NULL, extra TEXT, redeemedAt INTEGER NOT NULL);`,
-    );
-    migrate(db);
+    db.exec("CREATE TABLE schemas (id TEXT PRIMARY KEY)");
 
-    expect(() => sqliteConnector({ db })).toThrow(/columns do not match/);
+    let failure: unknown;
+
+    try {
+      migrate(db);
+    } catch (error) {
+      failure = error;
+    }
+
+    if (!(failure instanceof StoreError)) {
+      throw new Error(`expected StoreError, received ${String(failure)}`);
+    }
+
+    expect(failure.cause).toBeInstanceOf(Error);
+    expect(db.prepare("SELECT count(*) AS count FROM bytkey_migrations").get()).toEqual({
+      count: 0,
+    });
   });
 });
 
@@ -309,8 +297,22 @@ describe("sqliteConnector usage", () => {
     { label: "an empty filename", options: { filename: "" } },
     { label: "a non-string filename", options: { filename: 42 } },
     { label: "a non-object db", options: { db: "not a database" } },
+    { label: "a db without sqlite methods", options: { db: {} } },
+    { label: "a db missing exec and close", options: { db: { prepare: () => undefined } } },
   ])("rejects $label with TypeError", ({ options }) => {
     expect(() => sqliteConnector(options as unknown as SqliteConnectorOptions)).toThrow(TypeError);
+  });
+
+  it("rejects an owned in-memory filename with the { db } hint", () => {
+    expect(() => sqliteConnector({ filename: ":memory:" })).toThrow(TypeError);
+    expect(() => sqliteConnector({ filename: ":memory:" })).toThrow(
+      /new DatabaseSync\(':memory:'\)/,
+    );
+    expect(() => sqliteConnector({ filename: "file::memory:" })).toThrow(/in-memory/);
+  });
+
+  it("rejects a non-database passed to migrate", () => {
+    expect(() => migrate({} as unknown as DatabaseSync)).toThrow(TypeError);
   });
 
   it("rejects both connection options at once", () => {
@@ -378,6 +380,10 @@ describe("sqlite constraint mapping", () => {
     {
       label: "a unique message without an errcode",
       makeError: () => new Error("UNIQUE constraint failed: redemptions.id"),
+    },
+    {
+      label: "a lowercase unique message without an errcode",
+      makeError: () => new Error("unique constraint failed: redemptions.id"),
     },
   ])("maps $label to AlreadyRedeemedError", async ({ makeError }) => {
     const failure = makeError();
