@@ -17,6 +17,7 @@ export type {
   Redemption,
   RedemptionData,
   RedemptionStore,
+  SortOrder,
 } from "./redemption.ts";
 
 export {

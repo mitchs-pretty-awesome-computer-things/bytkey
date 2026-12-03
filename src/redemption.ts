@@ -164,6 +164,11 @@ export interface RedemptionStore<Extra = unknown> {
 }
 
 /**
+ * Sort direction for listing queries.
+ */
+export type SortOrder = "asc" | "desc";
+
+/**
  * Options for {@link QueryableRedemptionStore["listRedemptions"]}.
  */
 export interface ListRedemptionsOptions {
@@ -190,7 +195,51 @@ export interface ListRedemptionsOptions {
    * direction, so `desc` is the exact reverse of `asc`. Any other value makes
    * {@link QueryableRedemptionStore["listRedemptions"]} throw {@link RangeError}.
    */
-  readonly order?: "asc" | "desc";
+  readonly order?: SortOrder;
+}
+
+/**
+ * Validate listing options and apply defaults.
+ *
+ * Throws {@link RangeError} for a `limit` or `offset` that is not a
+ * non-negative integer, and for an `order` other than `"asc"` or `"desc"`.
+ */
+export function resolveListRedemptionsOptions(options?: ListRedemptionsOptions): {
+  limit: number | undefined;
+  offset: number;
+  order: SortOrder;
+} {
+  return {
+    limit: resolvePageValue(options?.limit, "limit"),
+    offset: resolvePageValue(options?.offset, "offset") ?? 0,
+    order: resolveOrder(options?.order),
+  };
+}
+
+function resolvePageValue(value: number | undefined, name: string): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+
+  if (!Number.isInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative integer`);
+  }
+
+  return value;
+}
+
+function resolveOrder(value: SortOrder | undefined): SortOrder {
+  if (value === undefined) {
+    return "asc";
+  }
+
+  switch (value) {
+    case "asc":
+    case "desc":
+      return value;
+    default:
+      throw new RangeError('order must be "asc" or "desc"');
+  }
 }
 
 /**

@@ -17,14 +17,14 @@ import {
   type BytKeyConnector,
 } from "../connector.ts";
 import { AlreadyRedeemedError, StoreError } from "../errors.ts";
-import type {
-  ListRedemptionsOptions,
-  QueryableRedemptionStore,
-  Redemption,
-  RedemptionData,
+import {
+  type ListRedemptionsOptions,
+  type QueryableRedemptionStore,
+  type Redemption,
+  type RedemptionData,
+  resolveListRedemptionsOptions,
 } from "../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
-import { resolveListRedemptionsOptions } from "../util/listing.ts";
 
 /** Schema version this module ships, matching `migrations/0001_init.sql`. */
 const SCHEMA_VERSION = 1;
