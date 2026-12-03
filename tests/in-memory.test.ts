@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { inMemoryConnector } from "../src/connectors/in-memory.ts";
 import { getSchemaID, mint } from "../src/index.ts";
 import type { Schema, SchemaDef } from "../src/schema.ts";
@@ -104,6 +104,34 @@ describe("InMemoryRedemptionStore extras", () => {
 
     const reread = await redemptionStore.getRedemptionByID(record.id);
     expect(reread?.extra).toBe(extra);
+  });
+});
+
+describe("InMemoryRedemptionStore list ordering", () => {
+  it("breaks redeemedAt ties by id in both directions", async () => {
+    const { redemptionStore } = await inMemoryConnector();
+    const ids: Array<string> = [];
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+      for (let index = 0; index < 3; index += 1) {
+        const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+        ids.push((await redemptionStore.redeem(conformanceSchema, code, conformanceSecret)).id);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const ascending = (await redemptionStore.listRedemptions()).map((record) => record.id);
+    const descending = (await redemptionStore.listRedemptions({ order: "desc" })).map(
+      (record) => record.id,
+    );
+
+    expect(ascending).toEqual(ids.toSorted());
+    expect(descending).toEqual(ids.toSorted().toReversed());
   });
 });
 

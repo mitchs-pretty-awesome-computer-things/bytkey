@@ -187,7 +187,8 @@ export interface ListRedemptionsOptions {
    * Sort direction for `redeemedAt`. Defaults to `asc`, oldest first.
    *
    * Records that share a `redeemedAt` are ordered by code id in the same
-   * direction, so `desc` is the exact reverse of `asc`.
+   * direction, so `desc` is the exact reverse of `asc`. Any other value makes
+   * {@link QueryableRedemptionStore["listRedemptions"]} throw {@link RangeError}.
    */
   readonly order?: "asc" | "desc";
 }
@@ -205,9 +206,9 @@ export interface QueryableRedemptionStore<Extra = unknown> extends RedemptionSto
    * Records are ordered by `redeemedAt`, then by code id in the same direction,
    * which makes the order total and stable. `offset` is applied before `limit`.
    *
-   * `limit` and `offset` must be non-negative integers; anything else throws
-   * {@link RangeError} before the store is read. Passing no options lists every
-   * record, oldest first.
+   * `limit` and `offset` must be non-negative integers and `order` must be
+   * `"asc"` or `"desc"`; anything else throws {@link RangeError} before the
+   * store is read. Passing no options lists every record, oldest first.
    */
   listRedemptions(
     options?: ListRedemptionsOptions,

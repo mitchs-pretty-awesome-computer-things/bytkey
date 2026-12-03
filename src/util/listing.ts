@@ -25,7 +25,7 @@ export interface ResolvedListRedemptionsOptions {
  * Validate listing options and apply defaults.
  *
  * Throws {@link RangeError} for a `limit` or `offset` that is not a
- * non-negative integer.
+ * non-negative integer, and for an `order` other than `"asc"` or `"desc"`.
  */
 export function resolveListRedemptionsOptions(
   options?: ListRedemptionsOptions,
@@ -33,7 +33,7 @@ export function resolveListRedemptionsOptions(
   return {
     limit: resolvePageValue(options?.limit, "limit"),
     offset: resolvePageValue(options?.offset, "offset") ?? 0,
-    order: options?.order ?? "asc",
+    order: resolveOrder(options?.order),
   };
 }
 
@@ -47,4 +47,18 @@ function resolvePageValue(value: number | undefined, name: string): number | und
   }
 
   return value;
+}
+
+function resolveOrder(value: ListRedemptionsOptions["order"] | undefined): "asc" | "desc" {
+  if (value === undefined) {
+    return "asc";
+  }
+
+  switch (value) {
+    case "asc":
+    case "desc":
+      return value;
+    default:
+      throw new RangeError('order must be "asc" or "desc"');
+  }
 }

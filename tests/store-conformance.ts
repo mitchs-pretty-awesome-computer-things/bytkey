@@ -8,7 +8,12 @@ import {
   InvalidTagError,
   mint,
 } from "../src/index.ts";
-import type { QueryableRedemptionStore, Redemption, RedemptionData } from "../src/redemption.ts";
+import type {
+  ListRedemptionsOptions,
+  QueryableRedemptionStore,
+  Redemption,
+  RedemptionData,
+} from "../src/redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../src/schema.ts";
 
 export const conformanceSecret: string = "a-test-secret-with-at-least-32-bytes";
@@ -63,6 +68,10 @@ export function flipTagBit(schema: SchemaDef, code: string, bit: number): string
 
 /**
  * Compare two records by the documented list order: `redeemedAt`, then id.
+ *
+ * Deliberately independent of the connectors' own comparators: computing the
+ * expectation with the same code under test would let a comparator regression
+ * agree with itself instead of failing here.
  */
 function compareByListOrder(a: Redemption<Schema>, b: Redemption<Schema>): number {
   const delta = a.redeemedAt.getTime() - b.redeemedAt.getTime();
@@ -308,6 +317,10 @@ export function runStoreConformance<Extra = unknown>(
       { label: "fractional offset", options: { offset: 1.5 } },
       { label: "NaN offset", options: { offset: Number.NaN } },
       { label: "infinite offset", options: { offset: Number.NEGATIVE_INFINITY } },
+      {
+        label: "unknown order",
+        options: { order: "sideways" } as unknown as ListRedemptionsOptions,
+      },
     ])("rejects a $label with RangeError", async ({ options }) => {
       const { redemptionStore } = await create();
 
