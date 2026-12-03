@@ -54,6 +54,14 @@ function tempDatabasePath(): string {
   return join(dir, "bytkey.db");
 }
 
+function schemaObjectNames(db: DatabaseSync, kind: "table" | "index"): Array<string> {
+  const rows = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%'")
+    .all(kind);
+
+  return rows.map((row) => String(row.name)).toSorted();
+}
+
 runStoreConformance("sqlite", () => connectorFor(memoryDatabase()));
 
 describe("sqliteConnector extras", () => {
@@ -168,11 +176,25 @@ describe("sqlite migrations", () => {
   it("rejects a database from a newer schema version", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
-    migrate(db);
+    db.exec(sqliteSchemaSQL());
+    db.exec("DELETE FROM bytkey_migrations");
     db.exec("INSERT INTO bytkey_migrations (version, appliedAt) VALUES (2, 0)");
 
     expect(() => migrate(db)).toThrow(StoreError);
+    expect(() => migrate(db)).toThrow(/schema version 2/);
+    expect(db.prepare("SELECT version FROM bytkey_migrations").all()).toEqual([{ version: 2 }]);
     expect(() => sqliteConnector({ db })).toThrow(/schema version 2/);
+  });
+
+  it("rejects a newer schema version before executing any SQL", () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    db.exec("CREATE TABLE bytkey_migrations (version INTEGER PRIMARY KEY, appliedAt INTEGER)");
+    db.exec("INSERT INTO bytkey_migrations (version, appliedAt) VALUES (2, 0)");
+    const exec = vi.spyOn(db, "exec");
+
+    expect(() => migrate(db)).toThrow(/schema version 2/);
+    expect(exec).not.toHaveBeenCalled();
   });
 
   it("rejects tables whose schema version was not recorded and re-applies it", () => {
@@ -187,7 +209,7 @@ describe("sqlite migrations", () => {
     expect(() => sqliteConnector({ db })).not.toThrow();
   });
 
-  it("wraps a failing migration in StoreError and records no version", () => {
+  it("rolls back every change when a migration fails partway", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
     db.exec("CREATE TABLE schemas (id TEXT PRIMARY KEY)");
@@ -205,9 +227,12 @@ describe("sqlite migrations", () => {
     }
 
     expect(failure.cause).toBeInstanceOf(Error);
-    expect(db.prepare("SELECT count(*) AS count FROM bytkey_migrations").get()).toEqual({
-      count: 0,
-    });
+    expect(schemaObjectNames(db, "table")).toEqual(["schemas"]);
+    expect(schemaObjectNames(db, "index")).toEqual([]);
+    expect(() => {
+      db.exec("BEGIN");
+      db.exec("COMMIT");
+    }).not.toThrow();
   });
 });
 
@@ -298,7 +323,6 @@ describe("sqliteConnector usage", () => {
     { label: "a non-string filename", options: { filename: 42 } },
     { label: "a non-object db", options: { db: "not a database" } },
     { label: "a db without sqlite methods", options: { db: {} } },
-    { label: "a db missing exec and close", options: { db: { prepare: () => undefined } } },
   ])("rejects $label with TypeError", ({ options }) => {
     expect(() => sqliteConnector(options as unknown as SqliteConnectorOptions)).toThrow(TypeError);
   });
@@ -321,18 +345,6 @@ describe("sqliteConnector usage", () => {
     expect(() =>
       sqliteConnector({ filename: tempDatabasePath(), db } as unknown as SqliteConnectorOptions),
     ).toThrow(/not both/);
-  });
-
-  it("connects to an explicitly opened in-memory database", async () => {
-    const db = new DatabaseSync(":memory:");
-    databases.push(db);
-    migrate(db);
-
-    const { schemaStore } = connectorFor(db);
-    await schemaStore.registerSchema(conformanceSchemaDef);
-    await expect(schemaStore.getByID(conformanceSchema.id)).resolves.toMatchObject({
-      id: conformanceSchema.id,
-    });
   });
 });
 
@@ -366,13 +378,6 @@ describe("sqlite list ordering", () => {
 
 describe("sqlite constraint mapping", () => {
   it.each([
-    {
-      label: "a string constraint code",
-      makeError: () =>
-        Object.assign(new Error("constraint failed"), {
-          code: "ERR_SQLITE_CONSTRAINT_PRIMARYKEY",
-        }),
-    },
     {
       label: "a primary-key message without an errcode",
       makeError: () => new Error("PRIMARY KEY constraint failed: redemptions.id"),

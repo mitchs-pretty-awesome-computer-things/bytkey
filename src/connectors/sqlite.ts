@@ -2,12 +2,10 @@
  * SQLite connector for BytKey, backed by the built-in `node:sqlite` module.
  *
  * The driver is synchronous, so the stores wrap it in the async store contract.
- * Migrations are explicit and versioned: the connector never runs DDL, so call
- * `migrate` (or apply the SQL from {@link sqliteSchemaSQL} with your own runner)
- * before connecting. For an in-memory database, open it yourself, migrate it,
- * then pass it as `db`.
+ * Migrations are explicit: the connector never runs DDL, so call `migrate` (or
+ * apply {@link sqliteSchemaSQL} with your own runner) before connecting.
  *
- * `node:sqlite` needs no flag from Node 22.13 on, though Node 22 still prints an
+ * `node:sqlite` needs no flag from Node 22.13 on, though 22.x prints an
  * ExperimentalWarning when it loads.
  */
 
@@ -38,12 +36,8 @@ const SQLITE_LOCKED = 6;
 
 const BUSY_TIMEOUT_MS = 5000;
 
-const UNIQUE_VIOLATION_CODES: ReadonlySet<string> = new Set([
-  "ERR_SQLITE_CONSTRAINT_PRIMARYKEY",
-  "ERR_SQLITE_CONSTRAINT_UNIQUE",
-]);
+const VERSION_RECORD_SQL = `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${SCHEMA_VERSION}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
 
-/** Some bindings lowercase SQLite's message, so match case-insensitively. */
 const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:primary key|unique) constraint failed/i;
 
 const BUSY_VIOLATION_MESSAGE: RegExp = /database is (?:locked|busy)/i;
@@ -51,7 +45,7 @@ const BUSY_VIOLATION_MESSAGE: RegExp = /database is (?:locked|busy)/i;
 let cachedMigrationDDL: string | undefined;
 
 /**
- * Read the shipped DDL for the current schema version, cached after the first read.
+ * Read the shipped DDL, cached after the first read.
  *
  * Reading lazily keeps `import` free of filesystem access: a broken package
  * layout then fails here with {@link StoreError} instead of an `ENOENT` while
@@ -77,27 +71,24 @@ function readMigrationDDL(): string {
   return cachedMigrationDDL;
 }
 
-function versionRecordSQL(): string {
-  return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${SCHEMA_VERSION}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
-}
-
 /**
- * Read the SQL for the current schema version, cached after the first read.
+ * The SQLite migration: the shipped DDL followed by the version record.
  *
- * The script is the DDL followed by the version record, so applying it with a
- * custom runner leaves the database in the same state as {@link migrate}.
+ * This is the single definition {@link migrate} applies, so running it with a
+ * custom runner leaves the database in the same state.
  */
 export function sqliteSchemaSQL(): string {
-  return `${readMigrationDDL().trimEnd()}\n\n${versionRecordSQL()}\n`;
+  return `${readMigrationDDL().trimEnd()}\n\n${VERSION_RECORD_SQL}\n`;
 }
 
 /**
  * Apply the shipped SQLite migration.
  *
- * Idempotent: a database already at the current schema version is left
- * untouched. A database recorded at a newer version is rejected, since this
- * library cannot know its shape. The connector does not call this itself, so
- * apply it before connecting.
+ * Applies {@link sqliteSchemaSQL} and verifies the required tables and version
+ * in one transaction, so a failure rolls back and leaves the database exactly
+ * as it was. Idempotent: a database already at the current schema version is
+ * left untouched. A database recorded at a newer version is rejected, since
+ * this library cannot know its shape.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
@@ -108,58 +99,43 @@ export function migrate(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
-  if (version === SCHEMA_VERSION) {
-    if (!hasRequiredTables(db)) {
-      throw new StoreError(missingTablesMessage());
-    }
-
-    return;
-  }
+  db.exec("BEGIN");
 
   try {
-    db.exec(readMigrationDDL());
+    db.exec(sqliteSchemaSQL());
+    assertMigrated(db);
+    db.exec("COMMIT");
   } catch (error) {
+    db.exec("ROLLBACK");
+
+    if (error instanceof StoreError) {
+      throw error;
+    }
+
     throw new StoreError(
       `Could not apply the BytKey SQLite migration for schema version ${SCHEMA_VERSION}. Existing tables may use an incompatible shape.`,
       { cause: error },
     );
   }
-
-  if (!hasRequiredTables(db)) {
-    throw new StoreError(missingTablesMessage());
-  }
-
-  db.exec(versionRecordSQL());
 }
 
 /**
  * Read the applied BytKey schema version, or 0 when none is recorded.
  */
 function readSchemaVersion(db: DatabaseSync): number {
+  const table = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bytkey_migrations'")
+    .get();
+
+  if (table === undefined) {
+    return 0;
+  }
+
   try {
-    const table = db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bytkey_migrations'")
-      .get();
-
-    if (table === undefined) {
-      return 0;
-    }
-
     const row = db.prepare("SELECT max(version) AS version FROM bytkey_migrations").get();
-    const version = Number(row?.version ?? 0);
 
-    if (!Number.isInteger(version) || version < 0) {
-      throw new StoreError(
-        "SQLite table bytkey_migrations holds an invalid version value. Inspect the table or reapply the migration.",
-      );
-    }
-
-    return version;
+    return Number(row?.version ?? 0);
   } catch (error) {
-    if (error instanceof StoreError) {
-      throw error;
-    }
-
     throw new StoreError(
       "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.",
       { cause: error },
@@ -176,18 +152,8 @@ function missingTablesMessage(): string {
 }
 
 function assertDatabaseSync(value: unknown, context: string): asserts value is DatabaseSync {
-  if (typeof value !== "object" || value === null) {
+  if (!(value instanceof DatabaseSync)) {
     throw new TypeError(`${context} requires an open node:sqlite DatabaseSync`);
-  }
-
-  if (
-    typeof Reflect.get(value, "prepare") !== "function" ||
-    typeof Reflect.get(value, "exec") !== "function" ||
-    typeof Reflect.get(value, "close") !== "function"
-  ) {
-    throw new TypeError(
-      `${context} requires an open node:sqlite DatabaseSync with prepare, exec, and close methods`,
-    );
   }
 }
 
@@ -223,9 +189,8 @@ function rowToRedemption<T extends SchemaDef, Extra>(
 /**
  * Detect the primary-key and unique-constraint failures the inserts can raise.
  *
- * `node:sqlite` sets a numeric `errcode`, while other SQLite bindings may only
- * set the string `code`, and the message differs between a duplicate id and a
- * duplicate unique column, so all three are checked.
+ * `node:sqlite` sets a numeric `errcode` as well as a message, and either is
+ * enough to recognize the violation.
  */
 function isUniqueConstraintError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) {
@@ -233,13 +198,11 @@ function isUniqueConstraintError(error: unknown): boolean {
   }
 
   const errcode = Reflect.get(error, "errcode");
-  const code = Reflect.get(error, "code");
   const message = Reflect.get(error, "message");
 
   return (
     errcode === SQLITE_CONSTRAINT_PRIMARYKEY ||
     errcode === SQLITE_CONSTRAINT_UNIQUE ||
-    (typeof code === "string" && UNIQUE_VIOLATION_CODES.has(code)) ||
     (typeof message === "string" && UNIQUE_VIOLATION_MESSAGE.test(message))
   );
 }
@@ -266,24 +229,23 @@ function busyStoreError(error: unknown): StoreError {
   );
 }
 
+/**
+ * Raise the connection's busy timeout, but never lower one the caller set
+ * higher.
+ */
 function ensureBusyTimeout(db: DatabaseSync): void {
   const row = db.prepare("PRAGMA busy_timeout").get();
-  const current = Number(row?.["timeout"] ?? 0);
 
-  if (!Number.isFinite(current) || current < BUSY_TIMEOUT_MS) {
+  if (Number(row?.["timeout"] ?? 0) < BUSY_TIMEOUT_MS) {
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
   }
 }
 
-/**
- * Tables the current schema version creates.
- */
 const REQUIRED_TABLES: ReadonlyArray<string> = ["schemas", "redemptions", "bytkey_migrations"];
 
 /**
  * Check that the tables exist, so a database left by another version fails
- * here instead of at the first write. Column shapes are not enforced: a
- * hand-edited schema is out of scope for this connector.
+ * here instead of at the first write. Column shapes are out of scope.
  */
 function hasRequiredTables(db: DatabaseSync): boolean {
   const statement = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
@@ -292,7 +254,8 @@ function hasRequiredTables(db: DatabaseSync): boolean {
 }
 
 /**
- * Fail fast when the database is not migrated to this schema version.
+ * Check that the database holds the required tables at this schema version,
+ * failing with a helpful error otherwise.
  */
 function assertMigrated(db: DatabaseSync): void {
   const version = readSchemaVersion(db);
@@ -323,23 +286,17 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
   }
 
   /**
-   * Insert the schema, treating a duplicate id as a no-op.
-   *
-   * The schema id derives from the definition, so a stored row with the same id
-   * already holds this definition.
+   * Insert the schema, ignoring a duplicate id: the id derives from the
+   * definition, so an existing row already holds this definition.
    */
   protected async persistSchema(schema: Schema): Promise<void> {
     const definition = JSON.stringify({ name: schema.name, fields: schema.fields });
 
     try {
       this.#db
-        .prepare("INSERT INTO schemas (id, definition) VALUES (?, ?)")
+        .prepare("INSERT OR IGNORE INTO schemas (id, definition) VALUES (?, ?)")
         .run(schema.id, definition);
     } catch (error) {
-      if (isUniqueConstraintError(error)) {
-        return;
-      }
-
       if (isBusyError(error)) {
         throw busyStoreError(error);
       }
@@ -376,8 +333,8 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
  * for the same id fails at the database, so concurrent redemptions cannot both
  * succeed. The failure is mapped to {@link AlreadyRedeemedError}.
  *
- * Reads build fresh records from the row, and a successful redemption returns a
- * record rebuilt from what was stored, so neither aliases caller input.
+ * Reads and the returned record are rebuilt from stored values, so neither
+ * aliases caller input.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -461,15 +418,9 @@ export class SqliteRedemptionStore<Extra = unknown>
 /**
  * Options for {@link sqliteConnector}.
  *
- * Pass `filename` to let the connector own a file-backed connection, or `db`
- * to share a connection the caller owns. An in-memory database must be opened
- * and migrated by the caller and passed as `db`: an owned `:memory:` filename is
- * rejected because that connection is always empty, so it could never be
- * migrated before use.
- *
- * The connector raises a lower busy timeout on the connection to 5 seconds, so
- * writes from other connections wait instead of failing with a raw
- * "database is locked" error.
+ * Pass `filename` to let the connector own a file-backed connection, or `db` to
+ * share an open connection the caller owns. An in-memory database must be
+ * opened and migrated by the caller and passed as `db`.
  */
 export type SqliteConnectorOptions =
   | {
@@ -516,9 +467,8 @@ interface ResolvedDatabase {
 /**
  * Validate the options union and open the connection it asks for.
  *
- * The union alone cannot catch `{}`, `{ filename: undefined }`, or both keys at
- * runtime, so each is rejected with a {@link TypeError} instead of silently
- * building a temporary database.
+ * TypeScript cannot catch `{}`, `{ filename: undefined }`, or both keys at
+ * runtime, so each is rejected with a {@link TypeError}.
  */
 function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
   if (typeof options !== "object" || options === null) {
@@ -563,10 +513,8 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  *
  * The database must already be migrated: call {@link migrate} or apply the SQL
  * from {@link sqliteSchemaSQL} first. The connector never runs DDL, even for a
- * connection it owns.
- *
- * For an in-memory database, build the connection yourself so you can migrate
- * it before connecting:
+ * connection it owns. For an in-memory database, build the connection yourself
+ * so you can migrate it before connecting:
  *
  * ```ts
  * const db = new DatabaseSync(":memory:");
@@ -575,9 +523,6 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  * ```
  *
  * @param options - Connection options.
- * @param options.filename - Database file path for a connection the connector
- * opens and closes on `close()`.
- * @param options.db - An already-open connection, which the caller closes.
  */
 export function sqliteConnector<Extra = unknown>(
   options: SqliteConnectorOptions,
