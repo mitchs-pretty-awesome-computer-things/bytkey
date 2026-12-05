@@ -3,14 +3,21 @@ import { defineConfig } from "tsup";
 
 type TsupConfig = ReturnType<typeof defineConfig>;
 
+/**
+ * Connectors that ship migration SQL. Each one keeps its migrations in
+ * `src/connectors/<name>/migrations`.
+ */
+const CONNECTORS_WITH_MIGRATIONS: ReadonlyArray<string> = ["sqlite"];
+
 const config: TsupConfig = defineConfig({
-  // Globbed (top-level *.ts only) so a new connector ships without editing this
-  // list; package.json `exports` cannot glob, so add one flat `./name` per connector.
+  // Each connector is a folder with a `connector.ts` entry, so a new connector
+  // ships without editing this list; package.json `exports` cannot glob, so add
+  // one flat `./name` per connector.
   entry: [
     "src/index.ts",
-    "src/connectors/*.ts",
-    "!src/connectors/*.test.ts",
-    "!src/connectors/*.spec.ts",
+    "src/connectors/*/connector.ts",
+    "!src/connectors/**/*.test.ts",
+    "!src/connectors/**/*.spec.ts",
   ],
   format: ["esm"],
   outDir: "dist",
@@ -26,9 +33,15 @@ const config: TsupConfig = defineConfig({
   // Ship each connector's migration SQL at the path the bundled code resolves
   // relative to its own module URL. publicDir can only copy to the outDir root.
   onSuccess: async () => {
-    await cp("src/connectors/sqlite/migrations", "dist/connectors/sqlite/migrations", {
-      recursive: true,
-    });
+    for (const connector of CONNECTORS_WITH_MIGRATIONS) {
+      await cp(
+        `src/connectors/${connector}/migrations`,
+        `dist/connectors/${connector}/migrations`,
+        {
+          recursive: true,
+        },
+      );
+    }
   },
 });
 

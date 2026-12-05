@@ -15,19 +15,33 @@ import {
   AbstractRedemptionStore,
   AbstractSchemaStore,
   type BytKeyConnector,
-} from "../connector.ts";
-import { AlreadyRedeemedError, StoreError } from "../errors.ts";
+} from "../../connector.ts";
+import { AlreadyRedeemedError, StoreError } from "../../errors.ts";
 import {
   type ListRedemptionsOptions,
   type QueryableRedemptionStore,
   type Redemption,
   type RedemptionData,
   resolveListRedemptionsOptions,
-} from "../redemption.ts";
-import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
+} from "../../redemption.ts";
+import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
 
-/** Schema version this module ships, matching `migrations/0001_init.sql`. */
-const SCHEMA_VERSION = 1;
+interface Migration {
+  readonly version: number;
+  readonly file: string;
+}
+
+/**
+ * Migrations this module ships, in ascending version order.
+ *
+ * The manifest is explicit so every `.sql` file stays a real dependency across
+ * bundling, and so `migrate` can apply only the versions a database lacks. Add
+ * one entry per new file in `migrations/`.
+ */
+const MIGRATIONS: ReadonlyArray<Migration> = [{ version: 1, file: "./migrations/0001_init.sql" }];
+
+/** Schema version this module ships, matching the last entry in `MIGRATIONS`. */
+const SCHEMA_VERSION: number = MIGRATIONS.at(-1)?.version ?? 0;
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
@@ -36,43 +50,53 @@ const SQLITE_LOCKED = 6;
 
 const BUSY_TIMEOUT_MS = 5000;
 
-const VERSION_RECORD_SQL = `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${SCHEMA_VERSION}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
-
 const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:primary key|unique) constraint failed/i;
 
 const BUSY_VIOLATION_MESSAGE: RegExp = /database.* (?:locked|busy)/i;
 
-let cachedMigrationDDL: string | undefined;
+const migrationDDLCache = new Map<string, string>();
 
 /**
- * Read the shipped DDL, cached after the first read.
+ * Read a shipped migration file, cached after its first read.
  *
  * Reading lazily keeps `import` free of filesystem access: a broken package
  * layout then fails here with {@link StoreError} instead of an `ENOENT` while
  * the module loads.
  */
-function readMigrationDDL(): string {
-  if (cachedMigrationDDL !== undefined) {
-    return cachedMigrationDDL;
+function readMigrationDDL(file: string): string {
+  const cached = migrationDDLCache.get(file);
+
+  if (cached !== undefined) {
+    return cached;
   }
 
   try {
-    cachedMigrationDDL = readFileSync(
-      new URL("./sqlite/migrations/0001_init.sql", import.meta.url),
-      "utf8",
-    );
+    const ddl = readFileSync(new URL(file, import.meta.url), "utf8");
+    migrationDDLCache.set(file, ddl);
+
+    return ddl;
   } catch (error) {
     throw new StoreError(
-      "Could not read the shipped SQLite migration 0001_init.sql. The @mpact/bytkey package looks incomplete: reinstall it, or apply the migration yourself with your own runner.",
+      `Could not read the shipped SQLite migration ${file}. The @mpact/bytkey package looks incomplete: reinstall it, or apply the migration yourself with your own runner.`,
       { cause: error },
     );
   }
+}
 
-  return cachedMigrationDDL;
+function versionRecordSQL(version: number): string {
+  return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${version}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
 }
 
 /**
- * The SQLite migration: the shipped DDL followed by the version record.
+ * One migration's SQL: its DDL followed by its version record.
+ */
+function migrationSQL({ version, file }: Migration): string {
+  return `${readMigrationDDL(file).trimEnd()}\n\n${versionRecordSQL(version)}`;
+}
+
+/**
+ * The full SQLite schema: every shipped migration in order, each followed by
+ * its version record.
  *
  * This is the single definition {@link migrate} applies, so running it with a
  * custom runner leaves the database in the same state. The result is one
@@ -81,17 +105,18 @@ function readMigrationDDL(): string {
  * payload because it holds no semicolons inside strings or triggers.
  */
 export function sqliteSchemaSQL(): string {
-  return `${readMigrationDDL().trimEnd()}\n\n${VERSION_RECORD_SQL}\n`;
+  return `${MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
 }
 
 /**
- * Apply the shipped SQLite migration.
+ * Apply the shipped SQLite migrations a database does not have yet.
  *
- * Applies {@link sqliteSchemaSQL} and verifies the required tables and version
- * in one transaction, so a failure rolls back and leaves the database exactly
- * as it was. Idempotent: a database already at the current schema version with
- * the required tables is left untouched. A database recorded at a newer version
- * is rejected before any write, since this library cannot know its shape.
+ * Applies the pending entries of `MIGRATIONS` in version order and verifies the
+ * required tables and version in one transaction, so a failure rolls back and
+ * leaves the database exactly as it was. Idempotent: a database already at the
+ * current schema version with the required tables is left untouched. A database
+ * recorded at a newer version is rejected before any write, since this library
+ * cannot know its shape.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
@@ -107,6 +132,8 @@ export function migrate(db: DatabaseSync): void {
     return;
   }
 
+  const pending = MIGRATIONS.filter((migration) => migration.version > version);
+
   try {
     db.exec("BEGIN");
   } catch (error) {
@@ -117,7 +144,10 @@ export function migrate(db: DatabaseSync): void {
   }
 
   try {
-    db.exec(sqliteSchemaSQL());
+    for (const migration of pending) {
+      db.exec(migrationSQL(migration));
+    }
+
     assertMigrated(db);
     db.exec("COMMIT");
   } catch (error) {
@@ -277,7 +307,11 @@ function ensureBusyTimeout(db: DatabaseSync): void {
   }
 }
 
-const REQUIRED_TABLES: ReadonlyArray<string> = ["schemas", "redemptions", "bytkey_migrations"];
+const REQUIRED_TABLES: ReadonlyArray<string> = [
+  "bytkey_schemas",
+  "bytkey_redemptions",
+  "bytkey_migrations",
+];
 
 /**
  * Check that the tables exist, so a database left by another version fails
@@ -332,7 +366,7 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
 
     try {
       this.#db
-        .prepare("INSERT OR IGNORE INTO schemas (id, definition) VALUES (?, ?)")
+        .prepare("INSERT OR IGNORE INTO bytkey_schemas (id, definition) VALUES (?, ?)")
         .run(schema.id, definition);
     } catch (error) {
       if (isBusyError(error)) {
@@ -344,20 +378,22 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
   }
 
   async getByID(id: string): Promise<Schema | null> {
-    const row = this.#db.prepare("SELECT id, definition FROM schemas WHERE id = ?").get(id);
+    const row = this.#db.prepare("SELECT id, definition FROM bytkey_schemas WHERE id = ?").get(id);
 
     return row === undefined ? null : rowToSchema(row);
   }
 
   async listSchemas(): Promise<ReadonlyArray<Schema>> {
-    const rows = this.#db.prepare("SELECT id, definition FROM schemas").all();
+    const rows = this.#db.prepare("SELECT id, definition FROM bytkey_schemas").all();
 
     return rows.map(rowToSchema);
   }
 
   async findSchemasByName(name: string): Promise<ReadonlyArray<Schema>> {
     const rows = this.#db
-      .prepare("SELECT id, definition FROM schemas WHERE json_extract(definition, '$.name') = ?")
+      .prepare(
+        "SELECT id, definition FROM bytkey_schemas WHERE json_extract(definition, '$.name') = ?",
+      )
       .all(name);
 
     return rows.map(rowToSchema);
@@ -405,7 +441,7 @@ export class SqliteRedemptionStore<Extra = unknown>
     try {
       this.#db
         .prepare(
-          "INSERT INTO redemptions (id, schemaID, data, extra, redeemedAt) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO bytkey_redemptions (id, schemaID, data, extra, redeemedAt) VALUES (?, ?, ?, ?, ?)",
         )
         .run(stored.id, stored.schemaID, stored.data, stored.extra, stored.redeemedAt);
     } catch (error) {
@@ -426,12 +462,12 @@ export class SqliteRedemptionStore<Extra = unknown>
   }
 
   async isRedeemed(id: string): Promise<boolean> {
-    return this.#db.prepare("SELECT 1 FROM redemptions WHERE id = ?").get(id) !== undefined;
+    return this.#db.prepare("SELECT 1 FROM bytkey_redemptions WHERE id = ?").get(id) !== undefined;
   }
 
   async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
     const row = this.#db
-      .prepare("SELECT id, schemaID, data, extra, redeemedAt FROM redemptions WHERE id = ?")
+      .prepare("SELECT id, schemaID, data, extra, redeemedAt FROM bytkey_redemptions WHERE id = ?")
       .get(id);
 
     return row === undefined ? null : rowToRedemption<Schema, Extra>(row);
@@ -444,7 +480,7 @@ export class SqliteRedemptionStore<Extra = unknown>
     const direction = order === "desc" ? "DESC" : "ASC";
     const rows = this.#db
       .prepare(
-        `SELECT id, schemaID, data, extra, redeemedAt FROM redemptions ORDER BY redeemedAt ${direction}, id ${direction} LIMIT ? OFFSET ?`,
+        `SELECT id, schemaID, data, extra, redeemedAt FROM bytkey_redemptions ORDER BY redeemedAt ${direction}, id ${direction} LIMIT ? OFFSET ?`,
       )
       // SQLite reads a negative LIMIT as "no limit", which stands in for an omitted limit.
       .all(limit ?? -1, offset);

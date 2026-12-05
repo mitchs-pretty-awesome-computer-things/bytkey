@@ -22,12 +22,12 @@
       "import": "./dist/index.js"
     },
     "./in-memory": {
-      "types": "./dist/connectors/in-memory.d.ts",
-      "import": "./dist/connectors/in-memory.js"
+      "types": "./dist/connectors/in-memory/connector.d.ts",
+      "import": "./dist/connectors/in-memory/connector.js"
     },
     "./sqlite": {
-      "types": "./dist/connectors/sqlite.d.ts",
-      "import": "./dist/connectors/sqlite.js"
+      "types": "./dist/connectors/sqlite/connector.d.ts",
+      "import": "./dist/connectors/sqlite/connector.js"
     },
     "./package.json": "./package.json"
   },

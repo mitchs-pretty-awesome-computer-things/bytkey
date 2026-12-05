@@ -10,7 +10,7 @@ import {
   migrate,
   sqliteConnector,
   sqliteSchemaSQL,
-} from "../src/connectors/sqlite.ts";
+} from "../src/connectors/sqlite/connector.ts";
 import { AlreadyRedeemedError, decode, mint, StoreError } from "../src/index.ts";
 import {
   conformanceData,
@@ -151,8 +151,8 @@ describe("sqlite migrations", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
 
-    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS schemas");
-    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS redemptions");
+    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_schemas");
+    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_redemptions");
     expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_migrations");
 
     db.exec(sqliteSchemaSQL());
@@ -234,7 +234,7 @@ describe("sqlite migrations", () => {
   it("rolls back every change when a migration fails partway", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
-    db.exec("CREATE TABLE schemas (id TEXT PRIMARY KEY)");
+    db.exec("CREATE TABLE bytkey_schemas (id TEXT PRIMARY KEY)");
 
     let failure: unknown;
 
@@ -249,7 +249,7 @@ describe("sqlite migrations", () => {
     }
 
     expect(failure.cause).toBeInstanceOf(Error);
-    expect(schemaObjectNames(db, "table")).toEqual(["schemas"]);
+    expect(schemaObjectNames(db, "table")).toEqual(["bytkey_schemas"]);
     expect(schemaObjectNames(db, "index")).toEqual([]);
     expect(() => {
       db.exec("BEGIN");
@@ -413,15 +413,15 @@ describe("sqlite constraint mapping", () => {
   it.each([
     {
       label: "a primary-key message without an errcode",
-      makeError: () => new Error("PRIMARY KEY constraint failed: redemptions.id"),
+      makeError: () => new Error("PRIMARY KEY constraint failed: bytkey_redemptions.id"),
     },
     {
       label: "a unique message without an errcode",
-      makeError: () => new Error("UNIQUE constraint failed: redemptions.id"),
+      makeError: () => new Error("UNIQUE constraint failed: bytkey_redemptions.id"),
     },
     {
       label: "a lowercase unique message without an errcode",
-      makeError: () => new Error("unique constraint failed: redemptions.id"),
+      makeError: () => new Error("unique constraint failed: bytkey_redemptions.id"),
     },
   ])("maps $label to AlreadyRedeemedError", async ({ makeError }) => {
     const failure = makeError();

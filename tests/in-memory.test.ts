@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { inMemoryConnector } from "../src/connectors/in-memory.ts";
+import { inMemoryConnector } from "../src/connectors/in-memory/connector.ts";
 import { getSchemaID, mint } from "../src/index.ts";
 import type { Schema, SchemaDef } from "../src/schema.ts";
 import {

@@ -13,7 +13,8 @@
 - `src/connector.ts` — connector bundle and store base classes.
 - `src/errors.ts` — shared store and code error types.
 - `src/util/` — shared helpers such as schema ID generation and validation.
-- `src/connectors/` — reference store implementations (in-memory).
+- `src/connectors/<name>/connector.ts` — reference connector bundle and stores, one directory per backend.
+- `src/connectors/<name>/migrations/*.sql` — ordered migrations for a SQL backend; the in-memory backend ships none.
 
 ## Development
 
