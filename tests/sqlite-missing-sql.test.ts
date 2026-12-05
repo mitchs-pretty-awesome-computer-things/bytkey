@@ -22,7 +22,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 const { DatabaseSync } = await import("node:sqlite");
-const { migrate, sqliteSchemaSQL } = await import("../src/connectors/sqlite.ts");
+const { migrate, sqliteSchemaSQL } = await import("../src/connectors/sqlite/connector.ts");
 const { StoreError } = await import("../src/index.ts");
 
 describe("missing migration SQL", () => {

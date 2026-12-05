@@ -9,16 +9,16 @@ import {
   AbstractRedemptionStore,
   AbstractSchemaStore,
   type BytKeyConnector,
-} from "../connector.ts";
-import { AlreadyRedeemedError } from "../errors.ts";
+} from "../../connector.ts";
+import { AlreadyRedeemedError } from "../../errors.ts";
 import {
   type ListRedemptionsOptions,
   type QueryableRedemptionStore,
   type Redemption,
   type RedemptionData,
   resolveListRedemptionsOptions,
-} from "../redemption.ts";
-import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
+} from "../../redemption.ts";
+import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
 
 /**
  * In-memory implementation of `SchemaStore`.

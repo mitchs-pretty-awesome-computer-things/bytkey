@@ -10,7 +10,7 @@ import {
   migrate,
   sqliteConnector,
   sqliteSchemaSQL,
-} from "../src/connectors/sqlite.ts";
+} from "../src/connectors/sqlite/connector.ts";
 import { AlreadyRedeemedError, decode, mint, StoreError } from "../src/index.ts";
 import {
   conformanceData,
@@ -60,6 +60,16 @@ function schemaObjectNames(db: DatabaseSync, kind: "table" | "index"): Array<str
     .all(kind);
 
   return rows.map((row) => String(row.name)).toSorted();
+}
+
+function captureError(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+
+  throw new Error("expected the call to throw");
 }
 
 runStoreConformance("sqlite", () => connectorFor(memoryDatabase()));
@@ -151,8 +161,8 @@ describe("sqlite migrations", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
 
-    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS schemas");
-    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS redemptions");
+    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_schemas");
+    expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_redemptions");
     expect(sqliteSchemaSQL()).toContain("CREATE TABLE IF NOT EXISTS bytkey_migrations");
 
     db.exec(sqliteSchemaSQL());
@@ -171,6 +181,17 @@ describe("sqlite migrations", () => {
     db.exec("CREATE TABLE bytkey_migrations (other TEXT)");
 
     expect(() => sqliteConnector({ db })).toThrow(StoreError);
+  });
+
+  it("wraps a non-integer schema version in StoreError", () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    db.exec("CREATE TABLE bytkey_migrations (version, appliedAt INTEGER NOT NULL)");
+    db.exec("INSERT INTO bytkey_migrations (version, appliedAt) VALUES ('not-a-version', 0)");
+
+    expect(() => migrate(db)).toThrow(StoreError);
+    expect(() => migrate(db)).toThrow(/damaged/);
+    expect(() => sqliteConnector({ db })).toThrow(/damaged/);
   });
 
   it("rejects a database from a newer schema version", () => {
@@ -198,7 +219,7 @@ describe("sqlite migrations", () => {
       exec.mock.calls.some(
         ([sql]) =>
           typeof sql === "string" &&
-          /^\s*(?:BEGIN|CREATE|INSERT|UPDATE|DELETE|DROP|ALTER)\b/i.test(sql),
+          /^\s*(?:BEGIN|CREATE|INSERT|UPDATE|DELETE|DROP|ALTER|PRAGMA)\b/i.test(sql),
       ),
     ).toBe(false);
   });
@@ -213,6 +234,43 @@ describe("sqlite migrations", () => {
 
     migrate(db);
     expect(() => sqliteConnector({ db })).not.toThrow();
+  });
+
+  it("fails without repairing when required tables are missing at the current version", async () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    migrate(db);
+
+    const { schemaStore, redemptionStore } = connectorFor(db);
+    await schemaStore.registerSchema(conformanceSchemaDef);
+    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+    const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
+
+    db.exec("DROP TABLE bytkey_schemas");
+    const exec = vi.spyOn(db, "exec");
+
+    expect(() => migrate(db)).toThrow(StoreError);
+    expect(() => migrate(db)).toThrow(/will not repair/);
+    expect(() => migrate(db)).toThrow(/missing required tables/);
+
+    expect(exec).not.toHaveBeenCalled();
+    expect(schemaObjectNames(db, "table")).toEqual(["bytkey_migrations", "bytkey_redemptions"]);
+    expect(db.prepare("SELECT version FROM bytkey_migrations").all()).toEqual([{ version: 1 }]);
+    expect(db.prepare("SELECT id FROM bytkey_redemptions").all()).toEqual([{ id: record.id }]);
+  });
+
+  it("surfaces the driver's raw error for a closed connection", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db);
+    db.close();
+
+    const migrationError = captureError(() => migrate(db));
+    const constructorError = captureError(() => sqliteConnector({ db }));
+
+    expect(migrationError).not.toBeInstanceOf(StoreError);
+    expect(constructorError).not.toBeInstanceOf(StoreError);
+    expect((migrationError as { readonly code?: string }).code).toBe("ERR_INVALID_STATE");
+    expect((constructorError as { readonly code?: string }).code).toBe("ERR_INVALID_STATE");
   });
 
   it("rejects migrating inside an existing transaction with StoreError", () => {
@@ -234,7 +292,7 @@ describe("sqlite migrations", () => {
   it("rolls back every change when a migration fails partway", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
-    db.exec("CREATE TABLE schemas (id TEXT PRIMARY KEY)");
+    db.exec("CREATE TABLE bytkey_schemas (id TEXT PRIMARY KEY)");
 
     let failure: unknown;
 
@@ -249,7 +307,7 @@ describe("sqlite migrations", () => {
     }
 
     expect(failure.cause).toBeInstanceOf(Error);
-    expect(schemaObjectNames(db, "table")).toEqual(["schemas"]);
+    expect(schemaObjectNames(db, "table")).toEqual(["bytkey_schemas"]);
     expect(schemaObjectNames(db, "index")).toEqual([]);
     expect(() => {
       db.exec("BEGIN");
@@ -413,15 +471,15 @@ describe("sqlite constraint mapping", () => {
   it.each([
     {
       label: "a primary-key message without an errcode",
-      makeError: () => new Error("PRIMARY KEY constraint failed: redemptions.id"),
+      makeError: () => new Error("PRIMARY KEY constraint failed: bytkey_redemptions.id"),
     },
     {
       label: "a unique message without an errcode",
-      makeError: () => new Error("UNIQUE constraint failed: redemptions.id"),
+      makeError: () => new Error("UNIQUE constraint failed: bytkey_redemptions.id"),
     },
     {
       label: "a lowercase unique message without an errcode",
-      makeError: () => new Error("unique constraint failed: redemptions.id"),
+      makeError: () => new Error("unique constraint failed: bytkey_redemptions.id"),
     },
   ])("maps $label to AlreadyRedeemedError", async ({ makeError }) => {
     const failure = makeError();

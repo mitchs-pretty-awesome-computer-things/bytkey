@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { InMemorySchemaStore } from "../src/connectors/in-memory.ts";
+import { InMemorySchemaStore } from "../src/connectors/in-memory/connector.ts";
 import { getSchemaID, StoreError } from "../src/index.ts";
 import type { DataField, SchemaDef } from "../src/schema.ts";
 

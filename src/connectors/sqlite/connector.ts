@@ -15,19 +15,28 @@ import {
   AbstractRedemptionStore,
   AbstractSchemaStore,
   type BytKeyConnector,
-} from "../connector.ts";
-import { AlreadyRedeemedError, StoreError } from "../errors.ts";
+} from "../../connector.ts";
+import { AlreadyRedeemedError, StoreError } from "../../errors.ts";
 import {
   type ListRedemptionsOptions,
   type QueryableRedemptionStore,
   type Redemption,
   type RedemptionData,
   resolveListRedemptionsOptions,
-} from "../redemption.ts";
-import type { QueryableSchemaStore, Schema, SchemaDef } from "../schema.ts";
+} from "../../redemption.ts";
+import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
+import type { Migration } from "../../util/migrations.ts";
 
-/** Schema version this module ships, matching `migrations/0001_init.sql`. */
-const SCHEMA_VERSION = 1;
+/**
+ * Explicit so bundlers keep every `.sql` file as a real dependency and
+ * `migrate` can apply only the versions a database lacks.
+ */
+export const SQLITE_MIGRATIONS: ReadonlyArray<Migration> = Object.freeze([
+  Object.freeze({ version: 1, file: "./migrations/0001_init.sql" }),
+]);
+
+/** Schema version this module ships, matching the last entry in `SQLITE_MIGRATIONS`. */
+export const SCHEMA_VERSION: number = SQLITE_MIGRATIONS.at(-1)?.version ?? 0;
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
@@ -36,66 +45,75 @@ const SQLITE_LOCKED = 6;
 
 const BUSY_TIMEOUT_MS = 5000;
 
-const VERSION_RECORD_SQL = `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${SCHEMA_VERSION}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
-
 const UNIQUE_VIOLATION_MESSAGE: RegExp = /(?:primary key|unique) constraint failed/i;
 
 const BUSY_VIOLATION_MESSAGE: RegExp = /database.* (?:locked|busy)/i;
 
-let cachedMigrationDDL: string | undefined;
+const migrationDDLCache = new Map<string, string>();
 
 /**
- * Read the shipped DDL, cached after the first read.
+ * Read a shipped migration file, cached after its first read.
  *
  * Reading lazily keeps `import` free of filesystem access: a broken package
  * layout then fails here with {@link StoreError} instead of an `ENOENT` while
  * the module loads.
  */
-function readMigrationDDL(): string {
-  if (cachedMigrationDDL !== undefined) {
-    return cachedMigrationDDL;
+function readMigrationDDL(file: string): string {
+  const cached = migrationDDLCache.get(file);
+
+  if (cached !== undefined) {
+    return cached;
   }
 
   try {
-    cachedMigrationDDL = readFileSync(
-      new URL("./sqlite/migrations/0001_init.sql", import.meta.url),
-      "utf8",
-    );
+    const ddl = readFileSync(new URL(file, import.meta.url), "utf8");
+    migrationDDLCache.set(file, ddl);
+
+    return ddl;
   } catch (error) {
     throw new StoreError(
-      "Could not read the shipped SQLite migration 0001_init.sql. The @mpact/bytkey package looks incomplete: reinstall it, or apply the migration yourself with your own runner.",
+      `Could not read the shipped SQLite migration ${file}. The @mpact/bytkey package looks incomplete: reinstall it, or apply the migration yourself with your own runner.`,
       { cause: error },
     );
   }
+}
 
-  return cachedMigrationDDL;
+function versionRecordSQL(version: number): string {
+  return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${version}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
+}
+
+function migrationSQL({ version, file }: Migration): string {
+  return `${readMigrationDDL(file).trimEnd()}\n\n${versionRecordSQL(version)}`;
 }
 
 /**
- * The SQLite migration: the shipped DDL followed by the version record.
+ * The full SQLite schema: every shipped migration in order, each followed by
+ * its version record.
  *
  * This is the single definition {@link migrate} applies, so running it with a
  * custom runner leaves the database in the same state. The result is one
  * multi-statement string, so the runner must accept exec-style multi-statement
- * input. A single-statement runner can split it on `;`, which is safe for this
- * payload because it holds no semicolons inside strings or triggers.
+ * input.
  */
 export function sqliteSchemaSQL(): string {
-  return `${readMigrationDDL().trimEnd()}\n\n${VERSION_RECORD_SQL}\n`;
+  return `${SQLITE_MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
 }
 
 /**
- * Apply the shipped SQLite migration.
+ * Apply the shipped SQLite migrations a database does not have yet.
  *
- * Applies {@link sqliteSchemaSQL} and verifies the required tables and version
- * in one transaction, so a failure rolls back and leaves the database exactly
- * as it was. Idempotent: a database already at the current schema version with
- * the required tables is left untouched. A database recorded at a newer version
- * is rejected before any write, since this library cannot know its shape.
+ * Applies the pending entries of `SQLITE_MIGRATIONS` in version order and
+ * verifies the required tables and version in one transaction, so a failure
+ * rolls back and leaves the database exactly as it was. Idempotent: a database
+ * already at the current schema version with the required tables gets no schema
+ * changes, though the busy timeout may still be raised. A database recorded at
+ * the current version but missing required tables is rejected before any write,
+ * because re-creating tables cannot restore the rows they held. A database
+ * recorded at a newer version is rejected before any write, since this library
+ * cannot know its shape. A closed connection throws the driver's raw error.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
-  ensureBusyTimeout(db);
 
   const version = readSchemaVersion(db);
 
@@ -103,9 +121,19 @@ export function migrate(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
-  if (version === SCHEMA_VERSION && hasRequiredTables(db)) {
+  if (version === SCHEMA_VERSION && !hasRequiredTables(db)) {
+    throw new StoreError(currentVersionMissingTablesMessage());
+  }
+
+  ensureBusyTimeout(db);
+
+  if (version === SCHEMA_VERSION) {
     return;
   }
+
+  // An empty or NULL version table reads as 0, so it re-applies every
+  // migration; each migration is idempotent.
+  const pending = SQLITE_MIGRATIONS.filter((migration) => migration.version > version);
 
   try {
     db.exec("BEGIN");
@@ -117,7 +145,10 @@ export function migrate(db: DatabaseSync): void {
   }
 
   try {
-    db.exec(sqliteSchemaSQL());
+    for (const migration of pending) {
+      db.exec(migrationSQL(migration));
+    }
+
     assertMigrated(db);
     db.exec("COMMIT");
   } catch (error) {
@@ -150,6 +181,9 @@ function rollbackQuietly(db: DatabaseSync): void {
   }
 }
 
+const DAMAGED_MIGRATION_TABLE_MESSAGE =
+  "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect and restore it.";
+
 /**
  * Read the applied BytKey schema version, or 0 when none is recorded.
  */
@@ -162,16 +196,20 @@ function readSchemaVersion(db: DatabaseSync): number {
     return 0;
   }
 
+  let version: number;
+
   try {
     const row = db.prepare("SELECT max(version) AS version FROM bytkey_migrations").get();
-
-    return Number(row?.version ?? 0);
+    version = Number(row?.version ?? 0);
   } catch (error) {
-    throw new StoreError(
-      "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.",
-      { cause: error },
-    );
+    throw new StoreError(DAMAGED_MIGRATION_TABLE_MESSAGE, { cause: error });
   }
+
+  if (!Number.isInteger(version)) {
+    throw new StoreError(DAMAGED_MIGRATION_TABLE_MESSAGE);
+  }
+
+  return version;
 }
 
 function newerVersionMessage(version: number): string {
@@ -180,6 +218,10 @@ function newerVersionMessage(version: number): string {
 
 function missingTablesMessage(): string {
   return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`;
+}
+
+function currentVersionMissingTablesMessage(): string {
+  return `SQLite database records BytKey schema version ${SCHEMA_VERSION} but is missing required tables. migrate(db) will not repair it: restore the missing tables, or apply sqliteSchemaSQL() with your own migration runner to a fresh database.`;
 }
 
 function assertDatabaseSync(value: unknown, context: string): asserts value is DatabaseSync {
@@ -277,7 +319,11 @@ function ensureBusyTimeout(db: DatabaseSync): void {
   }
 }
 
-const REQUIRED_TABLES: ReadonlyArray<string> = ["schemas", "redemptions", "bytkey_migrations"];
+const REQUIRED_TABLES: ReadonlyArray<string> = [
+  "bytkey_schemas",
+  "bytkey_redemptions",
+  "bytkey_migrations",
+];
 
 /**
  * Check that the tables exist, so a database left by another version fails
@@ -332,7 +378,7 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
 
     try {
       this.#db
-        .prepare("INSERT OR IGNORE INTO schemas (id, definition) VALUES (?, ?)")
+        .prepare("INSERT OR IGNORE INTO bytkey_schemas (id, definition) VALUES (?, ?)")
         .run(schema.id, definition);
     } catch (error) {
       if (isBusyError(error)) {
@@ -344,20 +390,22 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
   }
 
   async getByID(id: string): Promise<Schema | null> {
-    const row = this.#db.prepare("SELECT id, definition FROM schemas WHERE id = ?").get(id);
+    const row = this.#db.prepare("SELECT id, definition FROM bytkey_schemas WHERE id = ?").get(id);
 
     return row === undefined ? null : rowToSchema(row);
   }
 
   async listSchemas(): Promise<ReadonlyArray<Schema>> {
-    const rows = this.#db.prepare("SELECT id, definition FROM schemas").all();
+    const rows = this.#db.prepare("SELECT id, definition FROM bytkey_schemas").all();
 
     return rows.map(rowToSchema);
   }
 
   async findSchemasByName(name: string): Promise<ReadonlyArray<Schema>> {
     const rows = this.#db
-      .prepare("SELECT id, definition FROM schemas WHERE json_extract(definition, '$.name') = ?")
+      .prepare(
+        "SELECT id, definition FROM bytkey_schemas WHERE json_extract(definition, '$.name') = ?",
+      )
       .all(name);
 
     return rows.map(rowToSchema);
@@ -405,7 +453,7 @@ export class SqliteRedemptionStore<Extra = unknown>
     try {
       this.#db
         .prepare(
-          "INSERT INTO redemptions (id, schemaID, data, extra, redeemedAt) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO bytkey_redemptions (id, schemaID, data, extra, redeemedAt) VALUES (?, ?, ?, ?, ?)",
         )
         .run(stored.id, stored.schemaID, stored.data, stored.extra, stored.redeemedAt);
     } catch (error) {
@@ -426,12 +474,12 @@ export class SqliteRedemptionStore<Extra = unknown>
   }
 
   async isRedeemed(id: string): Promise<boolean> {
-    return this.#db.prepare("SELECT 1 FROM redemptions WHERE id = ?").get(id) !== undefined;
+    return this.#db.prepare("SELECT 1 FROM bytkey_redemptions WHERE id = ?").get(id) !== undefined;
   }
 
   async getRedemptionByID(id: string): Promise<Redemption<Schema, Extra> | null> {
     const row = this.#db
-      .prepare("SELECT id, schemaID, data, extra, redeemedAt FROM redemptions WHERE id = ?")
+      .prepare("SELECT id, schemaID, data, extra, redeemedAt FROM bytkey_redemptions WHERE id = ?")
       .get(id);
 
     return row === undefined ? null : rowToRedemption<Schema, Extra>(row);
@@ -444,7 +492,7 @@ export class SqliteRedemptionStore<Extra = unknown>
     const direction = order === "desc" ? "DESC" : "ASC";
     const rows = this.#db
       .prepare(
-        `SELECT id, schemaID, data, extra, redeemedAt FROM redemptions ORDER BY redeemedAt ${direction}, id ${direction} LIMIT ? OFFSET ?`,
+        `SELECT id, schemaID, data, extra, redeemedAt FROM bytkey_redemptions ORDER BY redeemedAt ${direction}, id ${direction} LIMIT ? OFFSET ?`,
       )
       // SQLite reads a negative LIMIT as "no limit", which stands in for an omitted limit.
       .all(limit ?? -1, offset);
@@ -556,6 +604,7 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  * Only the write paths map busy and locked failures to {@link StoreError}.
  * Reads, and any failure that is not busy or a unique violation, surface the
  * driver's raw error, including under contention or on a closed connection.
+ * Construction surfaces the driver's raw error on a closed connection too.
  *
  * For an in-memory database, build the connection yourself so you can migrate
  * it before connecting:
