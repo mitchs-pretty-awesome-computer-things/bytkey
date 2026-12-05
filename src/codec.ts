@@ -1,22 +1,9 @@
 /**
  * Self-contained code codec.
  *
- * A code packs three parts into one bit stream:
- *
- * - a 60-bit MULSID code id;
- * - the payload, using the minimal bit width each schema field requires, with
- *   fields ordered by name in code-unit order;
- * - an opaque 64-bit tag reserved for the authentication layer.
- *
- * The stream is written as base62 with the MULSID alphabet and no padding
- * beyond what the base62 digits need. Dashes and whitespace are ignored on
- * input so grouped presentation is free.
- *
- * Decoding needs only the schema: it never touches a secret or a store. It also
- * never checks the tag, so it is a preview, not an authentication check. A code
- * decoded with the wrong schema either fails with {@link InvalidCodeError} when
- * its length cannot fit that schema, or yields different data. Treat decoded
- * data as untrusted until `verify` in `./core.ts` has checked the tag.
+ * Decoding needs only the schema: it never touches a secret or a store, and it
+ * does not check the tag. Treat decoded data as untrusted until `verify` in
+ * `./core.ts` has checked the tag.
  */
 
 import { monotonicMULSID } from "@mpact/mulsid";
@@ -29,8 +16,7 @@ import { canonicalizeFields, getFieldBits } from "./util/schema.ts";
  * MULSID's base62 alphabet, in MULSID's digit order.
  *
  * @mpact/mulsid does not export its alphabet, so this copy must stay identical
- * to the one in that package. A change in its order would silently break every
- * embedded id.
+ * to the one in that package.
  */
 const ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 const BASE = 62n;
@@ -74,7 +60,7 @@ export interface PackedPayload {
 }
 
 /**
- * The three parts of a code's bit stream, without its schema layout.
+ * The id, payload, and tag of a code, without its schema layout.
  */
 export interface CodeFrame {
   /** The MULSID embedded in the code. */
@@ -96,12 +82,7 @@ export interface ReadCodeFrame extends CodeFrame {
 }
 
 /**
- * Defensive type narrowing, not schema validation.
- *
- * `decode` accepts a raw definition with no store involved, so a hand-built one
- * must still fail with InvalidCodeError rather than leak a TypeError from
- * getFieldBits. Schemas are otherwise assumed valid: registerSchema owns names,
- * widths, enum values, and the total bit budget.
+ * Throw `InvalidCodeError` for field kinds this codec cannot read.
  */
 function assertKnownKinds(fields: ReadonlyArray<DataField>): void {
   for (const field of fields) {
@@ -240,9 +221,6 @@ function packPayload(
 /**
  * Pack schema data into its payload bit layout.
  *
- * Shared with the authentication layer in `./core.ts` so it reads and writes
- * the same payload bits as {@link encode} and {@link decode}.
- *
  * Throws {@link InvalidCodeError} when the data cannot be represented.
  */
 export function packData<T extends SchemaDef>(schema: T, data: RedemptionData<T>): PackedPayload {
@@ -288,8 +266,8 @@ function unpackPayload(
     const bits = getFieldBits(field);
     const mask = (1n << BigInt(bits)) - 1n;
 
-    // Own-property definition, because a field named "__proto__" would hit the
-    // inherited setter on a plain object and silently vanish.
+    // Define an own property so a field named "__proto__" is stored instead of
+    // hitting the inherited setter.
     Object.defineProperty(data, field.name, {
       value: unpackFieldValue(field, Number(remaining & mask)),
       enumerable: true,
@@ -305,8 +283,7 @@ function unpackPayload(
 /**
  * Unpack payload bits into schema data.
  *
- * Shared with the authentication layer in `./core.ts`; callers must check the
- * tag before treating the result as trusted.
+ * Callers must check the tag before treating the result as trusted.
  *
  * Throws {@link InvalidCodeError} for values the schema cannot represent.
  */
@@ -318,8 +295,7 @@ export function unpackData<T extends SchemaDef>(schema: T, payload: bigint): Red
 /**
  * Read a code's id, payload, tag, and payload width without checking the tag.
  *
- * Shared with the authentication layer in `./core.ts`, which owns the tag
- * value. Dashes and whitespace are ignored like in {@link decode}.
+ * Dashes and whitespace are ignored like in {@link decode}.
  *
  * Throws {@link InvalidCodeError} for malformed input.
  */
@@ -355,8 +331,7 @@ export function readFrame<T extends SchemaDef>(schema: T, code: string): ReadCod
 /**
  * Write an id, payload, and tag into a code for the schema's layout.
  *
- * Shared with the authentication layer in `./core.ts`, which supplies the tag
- * value. Throws {@link InvalidCodeError} when a part does not fit its region.
+ * Throws {@link InvalidCodeError} when a part does not fit its region.
  */
 export function writeFrame(schema: SchemaDef, frame: CodeFrame): string {
   const payloadBits = getPayloadBits(getCanonicalFields(schema));
@@ -383,9 +358,11 @@ export function writeFrame(schema: SchemaDef, frame: CodeFrame): string {
 /**
  * Encode schema data into a self-contained code.
  *
- * Fields are packed in canonical name order. The id is a fresh monotonic
- * MULSID and the 64-bit tag is zero; {@link mint} in `./core.ts` owns real
- * tags.
+ * The id is a fresh monotonic MULSID and the tag is zero; {@link mint} in
+ * `./core.ts` owns real tags.
+ *
+ * Assumes a valid schema: it does not validate the definition, so an invalid
+ * definition never throws `StoreError`.
  *
  * Throws {@link InvalidCodeError} when the data cannot be represented.
  */
@@ -403,6 +380,9 @@ export function encode<T extends SchemaDef>(schema: T, data: RedemptionData<T>):
  * The tag is ignored: this is an unauthenticated preview. A code minted for a
  * different schema either fails with {@link InvalidCodeError} or decodes to
  * different data.
+ *
+ * Assumes a valid schema: it does not validate the definition, so an invalid
+ * definition never throws `StoreError`.
  *
  * Throws {@link InvalidCodeError} for malformed input.
  */

@@ -8,11 +8,14 @@
 
 ## Source layout
 
+- `src/index.ts` — public entrypoint and re-exports.
+- `src/core.ts` — `mint` and `verify` for authenticated codes.
+- `src/codec.ts` — `encode`, `decode`, and the code bit layout.
 - `src/schema.ts` — schema field types and the `SchemaStore` contract.
 - `src/redemption.ts` — redemption types and the `RedemptionStore` contract.
 - `src/connector.ts` — connector bundle and store base classes.
 - `src/errors.ts` — shared store and code error types.
-- `src/util/` — shared helpers such as schema ID generation and validation.
+- `src/util/` — shared helpers: schema ID generation and validation, the migration record type, and the timing floor.
 - `src/connectors/<name>/connector.ts` — reference connector bundle and stores, one directory per backend.
 - `src/connectors/<name>/migrations/*.sql` — ordered migrations for a SQL backend; the in-memory backend ships none.
 

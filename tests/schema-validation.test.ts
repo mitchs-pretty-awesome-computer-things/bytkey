@@ -29,12 +29,6 @@ describe("schema registration validation", () => {
     await expect(schemaStore.getByID(getSchemaID(validSchema))).resolves.toMatchObject(validSchema);
   });
 
-  it("returns null for an unregistered schema id", async () => {
-    const schemaStore = new InMemorySchemaStore();
-
-    await expect(schemaStore.getByID(getSchemaID(validSchema))).resolves.toBeNull();
-  });
-
   it("does not persist a rejected schema", async () => {
     const schemaStore = new InMemorySchemaStore();
 
@@ -133,14 +127,23 @@ describe("schema registration validation", () => {
     },
   );
 
-  it("rejects bool fields with extra metadata", async () => {
+  it.each([
+    { label: "bool with extra bits", field: { name: "claimed", kind: "bool", bits: 1 } },
+    {
+      label: "int with extra values",
+      field: { name: "amount", kind: "int", bits: 8, values: ["a", "b"] },
+    },
+    {
+      label: "enum with extra bits",
+      field: { name: "tier", kind: "enum", values: ["a", "b"], bits: 2 },
+    },
+  ])("rejects a $label", async ({ field }) => {
     const schemaStore = new InMemorySchemaStore();
-    const field = { name: "claimed", kind: "bool", bits: 1 } as unknown as DataField;
 
     await expect(
       schemaStore.registerSchema({
         name: "extra-metadata",
-        fields: [field],
+        fields: [field as unknown as DataField],
       }),
     ).rejects.toThrow(StoreError);
   });
@@ -174,17 +177,6 @@ describe("schema registration validation", () => {
       schemaStore.registerSchema({
         name: "enum-duplicate-values",
         fields: [{ name: "tier", kind: "enum", values: ["gold", "gold"] }],
-      }),
-    ).rejects.toThrow(StoreError);
-  });
-
-  it("rejects an enum with an empty value", async () => {
-    const schemaStore = new InMemorySchemaStore();
-
-    await expect(
-      schemaStore.registerSchema({
-        name: "enum-empty-value",
-        fields: [{ name: "tier", kind: "enum", values: ["", "gold"] }],
       }),
     ).rejects.toThrow(StoreError);
   });

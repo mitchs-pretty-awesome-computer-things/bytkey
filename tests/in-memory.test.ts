@@ -1,24 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { inMemoryConnector } from "../src/connectors/in-memory/connector.ts";
-import { getSchemaID, mint } from "../src/index.ts";
-import type { Schema, SchemaDef } from "../src/schema.ts";
+import { mint } from "../src/index.ts";
 import {
   conformanceData,
   conformanceSchema,
+  conformanceSchemaDef,
   conformanceSecret,
   runStoreConformance,
 } from "./store-conformance.ts";
-
-const testSchemaDef = {
-  name: "reward",
-  fields: [
-    { name: "amount", kind: "int", bits: 16 },
-    { name: "claimed", kind: "bool" },
-    { name: "tier", kind: "enum", values: ["bronze", "silver", "gold"] },
-  ],
-} as const satisfies SchemaDef;
-
-const testSchema = { ...testSchemaDef, id: getSchemaID(testSchemaDef) } as const satisfies Schema;
 
 /**
  * A function-valued extra payload, which structured cloning cannot copy.
@@ -28,48 +17,6 @@ const uncloneableRun = (): number => 42;
 runStoreConformance("in-memory", async () => inMemoryConnector());
 
 describe("InMemoryRedemptionStore extras", () => {
-  it("round-trips optional extra metadata through redemption", async () => {
-    const { redemptionStore } = await inMemoryConnector<{ readonly note: string } | null>();
-    const extra = { note: "first redemption" };
-    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-    const nullCode = mint(conformanceSchema, conformanceData, conformanceSecret);
-
-    const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret, extra);
-
-    expect(record.extra).toEqual(extra);
-
-    const lookedUp = await redemptionStore.getRedemption(record.id, conformanceSchema);
-    expect(lookedUp?.extra).toEqual(extra);
-
-    const byID = await redemptionStore.getRedemptionByID(record.id);
-    expect(byID?.extra).toEqual(extra);
-
-    const withNull = await redemptionStore.redeem(
-      conformanceSchema,
-      nullCode,
-      conformanceSecret,
-      null,
-    );
-
-    expect(withNull.extra).toBeNull();
-    expect(Object.hasOwn(withNull, "extra")).toBe(true);
-    await expect(redemptionStore.getRedemptionByID(withNull.id)).resolves.toMatchObject({
-      extra: null,
-    });
-  });
-
-  it("omits extra from the record when it is not supplied", async () => {
-    const { redemptionStore } = await inMemoryConnector();
-    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-
-    const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
-
-    expect(Object.hasOwn(record, "extra")).toBe(false);
-    expect(Object.hasOwn((await redemptionStore.getRedemptionByID(record.id)) ?? {}, "extra")).toBe(
-      false,
-    );
-  });
-
   it("copies extra on write and read so caller mutation cannot corrupt the store", async () => {
     const { redemptionStore } = await inMemoryConnector<{ note: string }>();
     const extra = { note: "original" };
@@ -107,40 +54,12 @@ describe("InMemoryRedemptionStore extras", () => {
   });
 });
 
-describe("InMemoryRedemptionStore list ordering", () => {
-  it("breaks redeemedAt ties by id in both directions", async () => {
-    const { redemptionStore } = await inMemoryConnector();
-    const ids: Array<string> = [];
-
-    vi.useFakeTimers({ toFake: ["Date"] });
-
-    try {
-      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-
-      for (let index = 0; index < 3; index += 1) {
-        const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-        ids.push((await redemptionStore.redeem(conformanceSchema, code, conformanceSecret)).id);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-
-    const ascending = (await redemptionStore.listRedemptions()).map((record) => record.id);
-    const descending = (await redemptionStore.listRedemptions({ order: "desc" })).map(
-      (record) => record.id,
-    );
-
-    expect(ascending).toEqual(ids.toSorted());
-    expect(descending).toEqual(ids.toSorted().toReversed());
-  });
-});
-
 describe("inMemoryConnector factory", () => {
   it("pre-registers schemas supplied in options", async () => {
-    const { schemaStore } = await inMemoryConnector({ schemas: [testSchemaDef] });
+    const { schemaStore } = await inMemoryConnector({ schemas: [conformanceSchemaDef] });
 
-    const schema = await schemaStore.getByID(testSchema.id);
+    const schema = await schemaStore.getByID(conformanceSchema.id);
     expect(schema).not.toBeNull();
-    expect(schema?.name).toBe(testSchema.name);
+    expect(schema?.name).toBe(conformanceSchema.name);
   });
 });

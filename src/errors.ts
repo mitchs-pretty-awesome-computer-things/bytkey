@@ -1,8 +1,5 @@
 /**
  * Shared store and code error types.
- *
- * Kept in a leaf module so the codec, the authentication layer, and the store
- * base classes can all raise them without importing each other.
  */
 
 /**
@@ -18,10 +15,8 @@ export class StoreError extends Error {
 /**
  * Thrown when a required schema cannot be found.
  *
- * `SchemaStore.getByID` returns `null` for missing schemas. This error is for
- * core and admin paths that require a schema to proceed, such as decoding a
- * code whose schema ID is not registered. Support flows that only inspect a
- * stored record should call `getByID` and handle `null` themselves.
+ * `SchemaStore.getByID` returns `null` for missing schemas; use this error on
+ * core and admin paths that require a schema to proceed.
  */
 export class SchemaNotFoundError extends StoreError {
   constructor(
@@ -53,10 +48,8 @@ export class AlreadyRedeemedError extends StoreError {
  * Thrown when a code fails structural validation before any authentication
  * check.
  *
- * Raised by codec implementations for malformed input. The store contract does
- * not define the code format, so the exact failures are codec-specific. Kept
- * separate from {@link InvalidTagError} so callers can treat malformed input
- * (likely a typo) differently from a failed MAC (likely forgery).
+ * Kept separate from {@link InvalidTagError} so callers can treat malformed
+ * input differently from a failed tag.
  */
 export class InvalidCodeError extends StoreError {
   constructor(message: string, options?: ErrorOptions | undefined) {
@@ -66,7 +59,7 @@ export class InvalidCodeError extends StoreError {
 }
 
 /**
- * Thrown when a well-formed code fails its MAC check.
+ * Thrown when a well-formed code fails its tag check.
  *
  * Kept separate from {@link InvalidCodeError} so callers can track forged or
  * tampered codes independently from malformed input.

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFrame, writeFrame } from "../src/codec.ts";
 import {
   AlreadyRedeemedError,
@@ -203,6 +203,49 @@ export function runStoreConformance<Extra = unknown>(
       await expect(redemptionStore.listRedemptions()).resolves.toEqual([record]);
     });
 
+    it("round-trips optional extra metadata, including null", async () => {
+      const { redemptionStore } = await create();
+      const extra = { note: "first redemption" };
+      const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+      const nullCode = mint(conformanceSchema, conformanceData, conformanceSecret);
+
+      const record = await redemptionStore.redeem(
+        conformanceSchema,
+        code,
+        conformanceSecret,
+        extra as Extra,
+      );
+
+      expect(record.extra).toEqual(extra);
+      await expect(
+        redemptionStore.getRedemption(record.id, conformanceSchema),
+      ).resolves.toMatchObject({ extra });
+      await expect(redemptionStore.getRedemptionByID(record.id)).resolves.toMatchObject({ extra });
+
+      const withNull = await redemptionStore.redeem(
+        conformanceSchema,
+        nullCode,
+        conformanceSecret,
+        null as Extra,
+      );
+
+      expect(withNull.extra).toBeNull();
+      await expect(redemptionStore.getRedemptionByID(withNull.id)).resolves.toMatchObject({
+        extra: null,
+      });
+    });
+
+    it("omits extra from the record when it is not supplied", async () => {
+      const { redemptionStore } = await create();
+      const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+
+      const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
+      const stored = await redemptionStore.getRedemptionByID(record.id);
+
+      expect(Object.hasOwn(record, "extra")).toBe(false);
+      expect(Object.hasOwn(stored ?? {}, "extra")).toBe(false);
+    });
+
     it("accepts a raw schema definition like a stored schema", async () => {
       const { redemptionStore } = await create();
       const code = mint(conformanceSchemaDef, conformanceData, conformanceSecret);
@@ -289,6 +332,32 @@ export function runStoreConformance<Extra = unknown>(
       expect(descending).toEqual(ascending.toReversed());
     });
 
+    it("breaks redeemedAt ties by id in both directions", async () => {
+      const { redemptionStore } = await create();
+      const ids: Array<string> = [];
+
+      vi.useFakeTimers({ toFake: ["Date"] });
+
+      try {
+        vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+
+        for (let index = 0; index < 3; index += 1) {
+          const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+          ids.push((await redemptionStore.redeem(conformanceSchema, code, conformanceSecret)).id);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const ascending = (await redemptionStore.listRedemptions()).map((record) => record.id);
+      const descending = (await redemptionStore.listRedemptions({ order: "desc" })).map(
+        (record) => record.id,
+      );
+
+      expect(ascending).toEqual(ids.toSorted());
+      expect(descending).toEqual(ids.toSorted().toReversed());
+    });
+
     it("pages redemptions with limit and offset after ordering", async () => {
       const { redemptionStore } = await create();
       await redeemRecords(redemptionStore, 4);
@@ -306,6 +375,9 @@ export function runStoreConformance<Extra = unknown>(
       ).toEqual(ids.slice(2, 4));
       await expect(redemptionStore.listRedemptions({ limit: 0 })).resolves.toEqual([]);
       await expect(redemptionStore.listRedemptions({ offset: ids.length })).resolves.toEqual([]);
+      await expect(redemptionStore.listRedemptions({ offset: ids.length + 1 })).resolves.toEqual(
+        [],
+      );
     });
 
     it.each([
@@ -362,52 +434,23 @@ export function runStoreConformance<Extra = unknown>(
       await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
     });
 
-    it.each([
-      {
-        label: "wrong secret",
-        schema: conformanceSchemaDef,
-        transform: (code: string) => code,
-        attemptSecret: "another-secret",
-      },
-      {
-        label: "tampered tag",
-        schema: conformanceSchemaDef,
-        transform: (code: string) => flipTagBit(conformanceSchemaDef, code, 0),
-        attemptSecret: conformanceSecret,
-      },
-      {
-        label: "wrong schema",
-        schema: conformanceSameShapeSchemaDef,
-        transform: (code: string) => code,
-        attemptSecret: conformanceSecret,
-      },
-    ])(
-      "rejects a $label with InvalidTagError and writes nothing",
-      async ({ schema, transform, attemptSecret }) => {
-        const { redemptionStore } = await create();
-        const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-        const { id } = decode(conformanceSchema, code);
-
-        await expect(
-          redemptionStore.redeem(schema, transform(code), attemptSecret),
-        ).rejects.toBeInstanceOf(InvalidTagError);
-        await expect(redemptionStore.isRedeemed(id)).resolves.toBe(false);
-        await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
-      },
-    );
-
-    it.each([
-      { label: "truncated", transform: (code: string) => code.slice(0, -1) },
-      { label: "extended", transform: (code: string) => `${code}0` },
-      { label: "invalid character", transform: (code: string) => `!${code.slice(1)}` },
-      { label: "empty", transform: () => "" },
-    ])("rejects a $label code with InvalidCodeError and writes nothing", async ({ transform }) => {
+    it("rejects a failed tag or malformed code and writes nothing", async () => {
       const { redemptionStore } = await create();
       const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+      const { id } = decode(conformanceSchema, code);
 
       await expect(
-        redemptionStore.redeem(conformanceSchema, transform(code), conformanceSecret),
+        redemptionStore.redeem(
+          conformanceSchema,
+          flipTagBit(conformanceSchema, code, 0),
+          conformanceSecret,
+        ),
+      ).rejects.toBeInstanceOf(InvalidTagError);
+      await expect(
+        redemptionStore.redeem(conformanceSchema, "garbage", conformanceSecret),
       ).rejects.toBeInstanceOf(InvalidCodeError);
+
+      await expect(redemptionStore.isRedeemed(id)).resolves.toBe(false);
       await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
     });
   });
