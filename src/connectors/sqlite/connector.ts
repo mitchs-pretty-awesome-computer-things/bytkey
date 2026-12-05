@@ -26,7 +26,7 @@ import {
 } from "../../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
 
-interface Migration {
+export interface Migration {
   readonly version: number;
   readonly file: string;
 }
@@ -38,10 +38,12 @@ interface Migration {
  * bundling, and so `migrate` can apply only the versions a database lacks. Add
  * one entry per new file in `migrations/`.
  */
-const MIGRATIONS: ReadonlyArray<Migration> = [{ version: 1, file: "./migrations/0001_init.sql" }];
+export const MIGRATIONS: ReadonlyArray<Migration> = [
+  { version: 1, file: "./migrations/0001_init.sql" },
+];
 
 /** Schema version this module ships, matching the last entry in `MIGRATIONS`. */
-const SCHEMA_VERSION: number = MIGRATIONS.at(-1)?.version ?? 0;
+export const SCHEMA_VERSION: number = MIGRATIONS.at(-1)?.version ?? 0;
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
@@ -87,9 +89,6 @@ function versionRecordSQL(version: number): string {
   return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${version}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
 }
 
-/**
- * One migration's SQL: its DDL followed by its version record.
- */
 function migrationSQL({ version, file }: Migration): string {
   return `${readMigrationDDL(file).trimEnd()}\n\n${versionRecordSQL(version)}`;
 }
@@ -101,8 +100,7 @@ function migrationSQL({ version, file }: Migration): string {
  * This is the single definition {@link migrate} applies, so running it with a
  * custom runner leaves the database in the same state. The result is one
  * multi-statement string, so the runner must accept exec-style multi-statement
- * input. A single-statement runner can split it on `;`, which is safe for this
- * payload because it holds no semicolons inside strings or triggers.
+ * input.
  */
 export function sqliteSchemaSQL(): string {
   return `${MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
@@ -115,12 +113,12 @@ export function sqliteSchemaSQL(): string {
  * required tables and version in one transaction, so a failure rolls back and
  * leaves the database exactly as it was. Idempotent: a database already at the
  * current schema version with the required tables is left untouched. A database
- * recorded at a newer version is rejected before any write, since this library
- * cannot know its shape.
+ * recorded at the current version but missing required tables has the current
+ * migration re-applied. A database recorded at a newer version is rejected
+ * before any write, since this library cannot know its shape.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
-  ensureBusyTimeout(db);
 
   const version = readSchemaVersion(db);
 
@@ -128,11 +126,16 @@ export function migrate(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
+  ensureBusyTimeout(db);
+
   if (version === SCHEMA_VERSION && hasRequiredTables(db)) {
     return;
   }
 
-  const pending = MIGRATIONS.filter((migration) => migration.version > version);
+  const pending =
+    version === SCHEMA_VERSION
+      ? MIGRATIONS.filter((migration) => migration.version === version)
+      : MIGRATIONS.filter((migration) => migration.version > version);
 
   try {
     db.exec("BEGIN");
@@ -180,6 +183,9 @@ function rollbackQuietly(db: DatabaseSync): void {
   }
 }
 
+const DAMAGED_MIGRATION_TABLE_MESSAGE =
+  "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.";
+
 /**
  * Read the applied BytKey schema version, or 0 when none is recorded.
  */
@@ -192,16 +198,20 @@ function readSchemaVersion(db: DatabaseSync): number {
     return 0;
   }
 
+  let version: number;
+
   try {
     const row = db.prepare("SELECT max(version) AS version FROM bytkey_migrations").get();
-
-    return Number(row?.version ?? 0);
+    version = Number(row?.version ?? 0);
   } catch (error) {
-    throw new StoreError(
-      "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.",
-      { cause: error },
-    );
+    throw new StoreError(DAMAGED_MIGRATION_TABLE_MESSAGE, { cause: error });
   }
+
+  if (!Number.isInteger(version)) {
+    throw new StoreError(DAMAGED_MIGRATION_TABLE_MESSAGE);
+  }
+
+  return version;
 }
 
 function newerVersionMessage(version: number): string {

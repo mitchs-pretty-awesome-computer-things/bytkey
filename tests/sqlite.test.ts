@@ -173,6 +173,17 @@ describe("sqlite migrations", () => {
     expect(() => sqliteConnector({ db })).toThrow(StoreError);
   });
 
+  it("wraps a non-integer schema version in StoreError", () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    db.exec("CREATE TABLE bytkey_migrations (version, appliedAt INTEGER NOT NULL)");
+    db.exec("INSERT INTO bytkey_migrations (version, appliedAt) VALUES ('not-a-version', 0)");
+
+    expect(() => migrate(db)).toThrow(StoreError);
+    expect(() => migrate(db)).toThrow(/damaged/);
+    expect(() => sqliteConnector({ db })).toThrow(/damaged/);
+  });
+
   it("rejects a database from a newer schema version", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
@@ -198,7 +209,7 @@ describe("sqlite migrations", () => {
       exec.mock.calls.some(
         ([sql]) =>
           typeof sql === "string" &&
-          /^\s*(?:BEGIN|CREATE|INSERT|UPDATE|DELETE|DROP|ALTER)\b/i.test(sql),
+          /^\s*(?:BEGIN|CREATE|INSERT|UPDATE|DELETE|DROP|ALTER|PRAGMA)\b/i.test(sql),
       ),
     ).toBe(false);
   });
@@ -213,6 +224,23 @@ describe("sqlite migrations", () => {
 
     migrate(db);
     expect(() => sqliteConnector({ db })).not.toThrow();
+  });
+
+  it("re-applies the current migration when required tables are missing", async () => {
+    const db = new DatabaseSync(":memory:");
+    databases.push(db);
+    migrate(db);
+    db.exec("DROP TABLE bytkey_schemas");
+
+    expect(() => sqliteConnector({ db })).toThrow(/missing the BytKey tables/);
+
+    migrate(db);
+
+    const { schemaStore } = connectorFor(db);
+    await schemaStore.registerSchema(conformanceSchemaDef);
+    await expect(schemaStore.getByID(conformanceSchema.id)).resolves.toMatchObject({
+      id: conformanceSchema.id,
+    });
   });
 
   it("rejects migrating inside an existing transaction with StoreError", () => {
