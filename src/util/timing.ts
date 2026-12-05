@@ -1,9 +1,5 @@
 /**
  * Wall-clock floor shared by verification and redemption.
- *
- * The floor is a timing-oracle defense, not a rate limit: it hides which path a
- * call took without limiting how often a caller may call. Atomicity across
- * concurrent redemptions is the store's job; a delay cannot provide it.
  */
 
 import { performance } from "node:perf_hooks";
@@ -47,8 +43,7 @@ async function waitForFloor(startedAt: number, minDelayMs: number): Promise<void
 /**
  * Run `body` and settle only after `minDelayMs` have elapsed since entry.
  *
- * The floor covers the whole call, success and every failure, so elapsed time
- * says nothing about which path was taken.
+ * The floor covers the whole call, success and every failure.
  */
 export async function withMinDelay<T>(
   minDelayMs: number | undefined,

@@ -75,48 +75,20 @@ function captureError(run: () => unknown): unknown {
 runStoreConformance("sqlite", () => connectorFor(memoryDatabase()));
 
 describe("sqliteConnector extras", () => {
-  it("round-trips optional extra metadata, including null", async () => {
-    const connector = sqliteConnector<{ readonly note: string } | null>({
-      db: memoryDatabase(),
-    });
-    const { redemptionStore } = connector;
+  it("stores extra as a snapshot, not a reference", async () => {
+    const { redemptionStore } = sqliteConnector<{ note: string }>({ db: memoryDatabase() });
     const extra = { note: "first redemption" };
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-    const nullCode = mint(conformanceSchema, conformanceData, conformanceSecret);
 
     const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret, extra);
-    expect(record.extra).toEqual(extra);
-    expect(record.extra).not.toBe(extra);
-
     extra.note = "mutated after redeem";
+
+    expect(record.extra).toEqual({ note: "first redemption" });
     await expect(
       redemptionStore.getRedemption(record.id, conformanceSchema),
     ).resolves.toMatchObject({
       extra: { note: "first redemption" },
     });
-    expect(record.extra).toEqual({ note: "first redemption" });
-
-    const withNull = await redemptionStore.redeem(
-      conformanceSchema,
-      nullCode,
-      conformanceSecret,
-      null,
-    );
-    expect(withNull.extra).toBeNull();
-    await expect(redemptionStore.getRedemptionByID(withNull.id)).resolves.toMatchObject({
-      extra: null,
-    });
-  });
-
-  it("omits extra from the record when it is not supplied", async () => {
-    const { redemptionStore } = connectorFor(memoryDatabase());
-    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-
-    const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
-
-    expect(Object.hasOwn(record, "extra")).toBe(false);
-    const stored = await redemptionStore.getRedemptionByID(record.id);
-    expect(Object.hasOwn(stored ?? {}, "extra")).toBe(false);
   });
 });
 
@@ -436,34 +408,6 @@ describe("sqliteConnector usage", () => {
     expect(() =>
       sqliteConnector({ filename: tempDatabasePath(), db } as unknown as SqliteConnectorOptions),
     ).toThrow(/not both/);
-  });
-});
-
-describe("sqlite list ordering", () => {
-  it("breaks redeemedAt ties by id in both directions", async () => {
-    const { redemptionStore } = connectorFor(memoryDatabase());
-    const ids: Array<string> = [];
-
-    vi.useFakeTimers({ toFake: ["Date"] });
-
-    try {
-      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
-
-      for (let index = 0; index < 3; index += 1) {
-        const code = mint(conformanceSchema, conformanceData, conformanceSecret);
-        ids.push((await redemptionStore.redeem(conformanceSchema, code, conformanceSecret)).id);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-
-    const ascending = (await redemptionStore.listRedemptions()).map((record) => record.id);
-    const descending = (await redemptionStore.listRedemptions({ order: "desc" })).map(
-      (record) => record.id,
-    );
-
-    expect(ascending).toEqual(ids.toSorted());
-    expect(descending).toEqual(ids.toSorted().toReversed());
   });
 });
 

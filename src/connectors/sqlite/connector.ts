@@ -1,7 +1,6 @@
 /**
  * SQLite connector for BytKey, backed by the built-in `node:sqlite` module.
  *
- * The driver is synchronous, so the stores wrap it in the async store contract.
  * Migrations are explicit: the connector never runs DDL, so call `migrate` (or
  * apply {@link sqliteSchemaSQL} with your own runner) before connecting.
  *
@@ -28,8 +27,7 @@ import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
 import type { Migration } from "../../util/migrations.ts";
 
 /**
- * Explicit so bundlers keep every `.sql` file as a real dependency and
- * `migrate` can apply only the versions a database lacks.
+ * Ordered migration files this package ships.
  */
 export const SQLITE_MIGRATIONS: ReadonlyArray<Migration> = Object.freeze([
   Object.freeze({ version: 1, file: "./migrations/0001_init.sql" }),
@@ -54,9 +52,7 @@ const migrationDDLCache = new Map<string, string>();
 /**
  * Read a shipped migration file, cached after its first read.
  *
- * Reading lazily keeps `import` free of filesystem access: a broken package
- * layout then fails here with {@link StoreError} instead of an `ENOENT` while
- * the module loads.
+ * Throws {@link StoreError} when the file is missing.
  */
 function readMigrationDDL(file: string): string {
   const cached = migrationDDLCache.get(file);
@@ -90,10 +86,8 @@ function migrationSQL({ version, file }: Migration): string {
  * The full SQLite schema: every shipped migration in order, each followed by
  * its version record.
  *
- * This is the single definition {@link migrate} applies, so running it with a
- * custom runner leaves the database in the same state. The result is one
- * multi-statement string, so the runner must accept exec-style multi-statement
- * input.
+ * The result is one multi-statement string, so the runner must accept
+ * exec-style multi-statement input.
  */
 export function sqliteSchemaSQL(): string {
   return `${SQLITE_MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
@@ -104,13 +98,12 @@ export function sqliteSchemaSQL(): string {
  *
  * Applies the pending entries of `SQLITE_MIGRATIONS` in version order and
  * verifies the required tables and version in one transaction, so a failure
- * rolls back and leaves the database exactly as it was. Idempotent: a database
- * already at the current schema version with the required tables gets no schema
+ * rolls back and leaves the database as it was. Idempotent: a database already
+ * at the current schema version with the required tables gets no schema
  * changes, though the busy timeout may still be raised. A database recorded at
- * the current version but missing required tables is rejected before any write,
- * because re-creating tables cannot restore the rows they held. A database
- * recorded at a newer version is rejected before any write, since this library
- * cannot know its shape. A closed connection throws the driver's raw error.
+ * the current version but missing required tables, or recorded at a newer
+ * version, is rejected before any write. A closed connection throws the
+ * driver's raw error.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
@@ -170,8 +163,7 @@ export function migrate(db: DatabaseSync): void {
 }
 
 /**
- * Roll back the migration transaction without masking the failure that brought
- * us here, since SQLite may already have ended it.
+ * Roll back the migration transaction without masking the original error.
  */
 function rollbackQuietly(db: DatabaseSync): void {
   try {
@@ -266,9 +258,6 @@ function rowToRedemption<T extends SchemaDef, Extra>(
 
 /**
  * Detect the primary-key and unique-constraint failures the inserts can raise.
- *
- * `node:sqlite` sets a numeric `errcode` as well as a message, and either is
- * enough to recognize the violation.
  */
 function isUniqueConstraintError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) {
@@ -326,10 +315,8 @@ const REQUIRED_TABLES: ReadonlyArray<string> = [
 ];
 
 /**
- * Check that the tables exist, so a database left by another version fails
- * here instead of at the first write. Only names are checked: a hand-altered
- * column layout is out of scope and surfaces as a raw SQLite error at query
- * time.
+ * Check that the required tables exist. Only names are checked: a hand-altered
+ * column layout surfaces as a raw SQLite error at query time.
  */
 function hasRequiredTables(db: DatabaseSync): boolean {
   const statement = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
@@ -356,9 +343,6 @@ function assertMigrated(db: DatabaseSync): void {
 /**
  * SQLite implementation of `SchemaStore`.
  *
- * The stored definition JSON is the single source of truth: the schema name is
- * read from it with `json_extract`, so no denormalized name column can drift.
- *
  * Also implements {@link QueryableSchemaStore} for enumeration.
  */
 export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableSchemaStore {
@@ -370,8 +354,7 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
   }
 
   /**
-   * Insert the schema, ignoring a duplicate id: the id derives from the
-   * definition, so an existing row already holds this definition.
+   * Insert the schema, ignoring a duplicate ID.
    */
   protected async persistSchema(schema: Schema): Promise<void> {
     const definition = JSON.stringify({ name: schema.name, fields: schema.fields });
@@ -415,9 +398,8 @@ export class SqliteSchemaStore extends AbstractSchemaStore implements QueryableS
 /**
  * SQLite implementation of `RedemptionStore`.
  *
- * Atomicity comes from the primary key on the redemption id: a second insert
- * for the same id fails at the database, so concurrent redemptions cannot both
- * succeed. The failure is mapped to {@link AlreadyRedeemedError}.
+ * Atomicity comes from the primary key on the redemption ID: a second insert
+ * for the same ID fails and is mapped to {@link AlreadyRedeemedError}.
  *
  * Reads and the returned record are rebuilt from stored values, so neither
  * aliases caller input.
@@ -552,9 +534,6 @@ interface ResolvedDatabase {
 
 /**
  * Validate the options union and open the connection it asks for.
- *
- * TypeScript cannot catch `{}`, `{ filename: undefined }`, or both keys at
- * runtime, so each is rejected with a {@link TypeError}.
  */
 function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
   if (typeof options !== "object" || options === null) {
@@ -598,8 +577,7 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  * Create a SQLite connector.
  *
  * The database must already be migrated: call {@link migrate} or apply the SQL
- * from {@link sqliteSchemaSQL} first. The connector never runs DDL, even for a
- * connection it owns.
+ * from {@link sqliteSchemaSQL} first. The connector never runs DDL.
  *
  * Only the write paths map busy and locked failures to {@link StoreError}.
  * Reads, and any failure that is not busy or a unique violation, surface the

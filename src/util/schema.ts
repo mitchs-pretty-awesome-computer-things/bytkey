@@ -1,14 +1,9 @@
 /**
- * Schema ids and definition validation.
+ * Schema IDs and definition validation.
  *
- * A schema's id is derived deterministically from its name and fields, so the
- * same schema always resolves to the same id. The name is part of the identity:
- * renaming a schema produces a new id. Changing the definition also produces a
- * new id, so schemas are immutable by design.
- *
- * Fields are sorted by name in code-unit order before hashing. Encoding and
- * decoding in BytKey core use the same canonical order and the field bit
- * widths defined here.
+ * A schema ID is derived deterministically from its name and fields, so the
+ * same definition always resolves to the same ID. Changing the definition
+ * produces a new ID; schemas are immutable.
  */
 
 import { createHash } from "node:crypto";
@@ -47,10 +42,6 @@ function compareFieldName(a: DataField, b: DataField): number {
 
 /**
  * Sort fields by name in code-unit order.
- *
- * This is the canonical field order for both schema ids and code payloads, so
- * the same definition in any order produces the same id and the same code
- * bits.
  */
 export function canonicalizeFields(fields: ReadonlyArray<DataField>): ReadonlyArray<DataField> {
   return fields.toSorted(compareFieldName);
@@ -78,9 +69,7 @@ export function getFieldBits(field: DataField): number {
 /**
  * Build a canonical JSON representation of a schema definition.
  *
- * Fields are sorted by name in code-unit order before serialization. The same
- * set of fields in any definition order produces the same canonical form and
- * therefore the same schema id.
+ * Fields are sorted by name in code-unit order before serialization.
  */
 function canonicalizeSchema(schema: SchemaDef): string {
   const fields = canonicalizeFields(schema.fields);
@@ -91,10 +80,9 @@ function canonicalizeSchema(schema: SchemaDef): string {
 }
 
 /**
- * Compute the stable id for a schema definition.
+ * Compute the stable ID for a schema definition.
  *
- * Uses SHA-256 over the canonical JSON representation and returns the first
- * 16 bytes as a hex string.
+ * Returns a 32-character lowercase hex string.
  */
 export function getSchemaID(schema: SchemaDef): string {
   const canonical = canonicalizeSchema(schema);
@@ -103,13 +91,11 @@ export function getSchemaID(schema: SchemaDef): string {
 }
 
 /**
- * Resolve the id of a definition or a stored schema.
+ * Resolve the ID of a definition or a stored schema.
  *
- * A raw {@link SchemaDef} is validated first and then hashed. A {@link Schema}
- * that carries an `id` string is trusted as-is, because only a schema returned
- * by a `SchemaStore` is guaranteed to have been validated. A hand-built
- * one with a forged id therefore bypasses validation by design, the same trust
- * model as `mint` and `verify`, so callers must pass store-returned schemas.
+ * A raw {@link SchemaDef} is validated and hashed. A {@link Schema} that
+ * carries an `id` string is trusted as-is, so callers must pass store-returned
+ * schemas.
  *
  * Throws {@link StoreError} when a raw definition violates the rules documented
  * on {@link SchemaDef}.
@@ -125,6 +111,22 @@ export function resolveSchemaID(schema: SchemaDef | Schema): string {
 
 const FIELD_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const INT_FIELD_KEYS: ReadonlyArray<string> = ["kind", "name", "bits"];
+const BOOL_FIELD_KEYS: ReadonlyArray<string> = ["kind", "name"];
+const ENUM_FIELD_KEYS: ReadonlyArray<string> = ["kind", "name", "values"];
+
+function rejectExtraMetadata(
+  field: DataField,
+  allowedKeys: ReadonlyArray<string>,
+  label: string,
+): void {
+  const extras = Object.keys(field).filter((key) => !allowedKeys.includes(key));
+
+  if (extras.length > 0) {
+    throw new StoreError(`${label}: ${field.kind} fields carry no extra metadata`);
+  }
+}
+
 function validateField(field: DataField, schemaName: string, fieldNames: Set<string>): void {
   const label = `Schema "${schemaName}" field "${field.name}"`;
 
@@ -139,18 +141,18 @@ function validateField(field: DataField, schemaName: string, fieldNames: Set<str
 
   switch (field.kind) {
     case "int":
+      rejectExtraMetadata(field, INT_FIELD_KEYS, label);
+
       if (!Number.isInteger(field.bits) || field.bits < 1 || field.bits > MAX_INT_BITS) {
         throw new StoreError(`${label}: int bits must be an integer from 1 to ${MAX_INT_BITS}`);
       }
       break;
-    case "bool": {
-      const extras = Object.keys(field).filter((key) => key !== "kind" && key !== "name");
-      if (extras.length > 0) {
-        throw new StoreError(`${label}: bool fields carry no extra metadata`);
-      }
+    case "bool":
+      rejectExtraMetadata(field, BOOL_FIELD_KEYS, label);
       break;
-    }
     case "enum": {
+      rejectExtraMetadata(field, ENUM_FIELD_KEYS, label);
+
       if (field.values.length < 2) {
         throw new StoreError(`${label}: enum requires at least two values`);
       }
@@ -176,9 +178,6 @@ function validateField(field: DataField, schemaName: string, fieldNames: Set<str
 
 /**
  * Validate a user-provided schema definition against the registration rules.
- *
- * Shared with `./core.ts`, which validates raw definitions at entry. A
- * {@link Schema} that came from a store has already been validated.
  *
  * Throws {@link StoreError} when the definition violates the rules documented
  * on {@link SchemaDef}.

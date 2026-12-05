@@ -1,8 +1,8 @@
 /**
  * In-memory reference connector for BytKey.
  *
- * This is a single-threaded, process-local implementation intended for
- * testing, development, and as a reference for backend connector authors.
+ * A process-local implementation intended for testing, development, and as a
+ * reference for backend connector authors.
  */
 
 import {
@@ -49,17 +49,8 @@ export class InMemorySchemaStore extends AbstractSchemaStore implements Queryabl
 /**
  * In-memory implementation of `RedemptionStore`.
  *
- * Atomicity holds for this process only: JavaScript is single-threaded, and
- * {@link persistRedemption} checks for an existing record and inserts it with
- * no `await` between the check and the insert. That gap-free read-then-write is
- * what makes it safe here; a multi-process or distributed deployment needs a
- * backend whose insert is atomic, such as a primary key or `UNIQUE` constraint
- * on the code id, never a `SELECT`-then-`INSERT`.
- *
- * Reads return copies: the record, its timestamp, its decoded data, and its
- * `extra` payload are cloned when the payload supports cloning, so callers
- * cannot corrupt stored records. The same holds for the record returned by a
- * successful redemption.
+ * Atomic only within this process. Reads return copies, including the record,
+ * timestamp, data, and `extra` when it can be cloned.
  *
  * Also implements {@link QueryableRedemptionStore} for enumeration.
  */
@@ -110,9 +101,6 @@ export class InMemoryRedemptionStore<Extra = unknown>
 
 /**
  * Compare two records by `redeemedAt`, then by code id.
- *
- * Code ids are unique, so the order is total: reversing the comparator gives
- * the exact reverse sequence rather than an unstable reordering of ties.
  */
 function compareRedemptions(a: Redemption<Schema>, b: Redemption<Schema>): number {
   const delta = a.redeemedAt.getTime() - b.redeemedAt.getTime();
@@ -130,10 +118,6 @@ function compareRedemptions(a: Redemption<Schema>, b: Redemption<Schema>): numbe
 
 /**
  * Copy a stored record for a read.
- *
- * Redemption data values are primitives, so copying the record, its timestamp,
- * and its data is a full copy. `extra` is opaque, so it goes through
- * {@link copyExtra}.
  */
 function copyRedemption<T extends SchemaDef, Extra>(
   redemption: Redemption<T, Extra>,
@@ -149,9 +133,8 @@ function copyRedemption<T extends SchemaDef, Extra>(
 /**
  * Clone backend-defined metadata.
  *
- * `extra` is opaque, so use the platform clone and fall back to the original
- * reference when the payload cannot be cloned, such as one holding functions.
- * Such payloads stay shared, so treat them as immutable.
+ * Falls back to the original reference when the payload cannot be cloned, such
+ * as one holding functions.
  */
 function copyExtra<Extra>(extra: Extra): Extra {
   try {

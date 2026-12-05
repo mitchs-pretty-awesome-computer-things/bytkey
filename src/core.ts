@@ -1,26 +1,13 @@
 /**
- * Authenticated code minting and verification.
+ * Minting and verification for authenticated codes.
  *
- * A code is a codec bit stream whose 64-bit tag is the first 8 bytes of
- * `HMAC-SHA256(secret, schemaID || codeID || payload)`. The schema ID binds the
- * tag to the schema: it is MAC input, but it never travels inside the code, so
- * the verifier must supply the schema. A code minted for one schema fails under
- * another schema of the same shape, because the IDs differ.
+ * A code is authenticated against a schema and a shared secret. The schema
+ * binds the code to the definition it was minted for, so a code minted for one
+ * schema fails under another schema of the same shape.
  *
- * Secrets are symmetric and single per deployment: anyone holding the secret
- * can mint codes for any schema. Use at least 32 random bytes. Strings are
- * encoded as UTF-8, so a passphrase works but carries less entropy per
- * character than random bytes.
- *
- * The MAC input encodes the schema ID and code ID as UTF-8 and the payload as
- * big-endian bytes, padded to the schema's payload width, so another
- * implementation can reproduce a tag from the same three parts.
- *
- * For code input, `verify` fails closed: `InvalidCodeError` for malformed
- * input, {@link InvalidTagError} for a well-formed code with a bad tag, and
- * nothing else, so callers cannot use the failure shape as an oracle. An
- * invalid raw schema definition throws `StoreError` before the code is read,
- * and invalid options throw {@link RangeError}.
+ * Verification fails closed with `InvalidCodeError` for malformed input or
+ * {@link InvalidTagError} for a bad tag. An invalid raw schema definition
+ * throws `StoreError` before the code is read.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -46,8 +33,7 @@ const TAG_BYTES = TAG_BITS / 8;
 /**
  * Shared secret for minting and verifying codes.
  *
- * A string is encoded as UTF-8. Use at least 32 random bytes: the tag is a
- * truncated MAC, so a guessable secret makes forgery practical.
+ * A string is encoded as UTF-8. Use at least 32 random bytes.
  */
 export type Secret = Uint8Array | string;
 
@@ -59,12 +45,8 @@ export interface VerifyOptions {
    * Minimum wall-clock time a verify call takes, in milliseconds. Defaults to
    * 0.
    *
-   * The floor applies to success and both failure types, so a slow response
-   * tells a caller nothing about whether a guess was close. Raise it when
-   * remote timing could reveal a wrong tag from a malformed code.
-   *
-   * Must be a finite, non-negative number; {@link verify} throws
-   * {@link RangeError} otherwise.
+   * The floor applies to success and both failure types. Must be a finite,
+   * non-negative number; {@link verify} throws {@link RangeError} otherwise.
    */
   readonly minDelayMs?: number;
 }
@@ -109,14 +91,9 @@ function computeTag(
 /**
  * Mint a self-contained, authenticated code for schema data.
  *
- * The code carries a fresh MULSID and the tag binds it to `schema` and the
- * payload. Minting is synchronous; only {@link verify} can wait.
- *
- * Fields are packed in canonical name order and the schema contributes only its
- * ID to the tag, never the definition itself.
- *
- * A raw {@link SchemaDef} is validated at entry. A `Schema` from a store is
- * trusted, because registration already validated it.
+ * The code carries a fresh id and binds to `schema` and the payload. Minting
+ * is synchronous. A raw {@link SchemaDef} is validated at entry; a `Schema`
+ * from a store is trusted.
  *
  * Throws `StoreError` for an invalid raw definition and `InvalidCodeError`
  * when the data cannot be represented.
@@ -138,19 +115,15 @@ export function mint<T extends SchemaDef>(
 /**
  * Verify a code against its schema and secret, then decode it.
  *
- * Returns the embedded id and the decoded data only after the tag matches. The
- * tag is compared in constant time, so a wrong tag reveals nothing about how
- * many bytes matched.
+ * Returns the embedded id and the decoded data only after the tag matches.
+ * Dashes and whitespace are ignored, like in `decode`.
  *
- * Dashes and whitespace are ignored, like in `decode`. Throws
- * `InvalidCodeError` for malformed input and {@link InvalidTagError} when the
- * code is well formed but its tag does not match the schema and secret. An
- * invalid raw schema definition throws `StoreError` when the schema ID is
- * resolved, before the code is read, and the floor still covers that throw.
- * When {@link VerifyOptions.minDelayMs} is set, the call always takes at least
- * that long. An invalid value throws {@link RangeError} before the timer
- * starts, so the floor does not apply to that throw. Passing `null` for
- * `options` uses the defaults.
+ * Throws `InvalidCodeError` for malformed input and {@link InvalidTagError}
+ * when the code is well formed but its tag does not match the schema and
+ * secret. An invalid raw schema definition throws `StoreError`. When
+ * {@link VerifyOptions.minDelayMs} is set, the call waits at least that long;
+ * the floor does not apply to the `RangeError` for an invalid value. Passing
+ * `null` for `options` uses the defaults.
  */
 export async function verify<T extends SchemaDef>(
   schema: T,
@@ -168,10 +141,9 @@ export async function verify<T extends SchemaDef>(
 /**
  * Check a code's tag and decode it, with no timing floor.
  *
- * Shared with the store redeem path, which needs one floor for the whole
- * redemption instead of one per step: it resolves `schemaID` once and passes
- * it in here. Callers that accept a raw {@link SchemaDef} must resolve the id
- * first, because this trusts it.
+ * Uses the supplied `schemaID`, so callers must pass the id that matches
+ * `schema`. The redeem path uses this to apply one floor for the whole
+ * redemption instead of one per step.
  *
  * Throws `InvalidCodeError` for malformed input and {@link InvalidTagError}
  * when the tag does not match.

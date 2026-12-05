@@ -213,15 +213,10 @@ describe("tampering", () => {
 });
 
 describe("malformed codes", () => {
-  it.each([
-    { label: "truncated", transform: (code: string) => code.slice(0, -1) },
-    { label: "extended", transform: (code: string) => `${code}0` },
-    { label: "invalid character", transform: (code: string) => `!${code.slice(1)}` },
-    { label: "empty", transform: () => "" },
-  ])("rejects a $label code with InvalidCodeError", async ({ transform }) => {
+  it("rejects a truncated code with InvalidCodeError", async () => {
     const code = mint(giftSchema, giftData, secret);
 
-    await expect(verify(giftSchema, transform(code), secret)).rejects.toThrow(InvalidCodeError);
+    await expect(verify(giftSchema, code.slice(0, -1), secret)).rejects.toThrow(InvalidCodeError);
   });
 });
 

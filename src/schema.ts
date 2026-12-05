@@ -1,8 +1,7 @@
 /**
  * Core schema types and the {@link SchemaStore} contract.
  *
- * Encoding/decoding logic lives in BytKey core, outside the store abstraction.
- * The store only owns registration and lookup of schema definitions.
+ * The store owns registration and lookup of schema definitions.
  */
 
 /**
@@ -14,7 +13,7 @@ export interface IntField {
 }
 
 /**
- * Boolean field — always a single bit, so no extra metadata is needed.
+ * Boolean field — always a single bit.
  */
 export interface BoolField {
   readonly kind: "bool";
@@ -42,9 +41,8 @@ export interface SchemaDef {
   /**
    * Stable purpose key for the schema.
    *
-   * The name is part of the schema identity: it is hashed into the schema ID,
-   * so renaming a schema produces a different ID. It is not display metadata.
-   * It must not be blank: an empty or whitespace-only name is rejected.
+   * Part of the schema identity: renaming a schema produces a different ID. It
+   * must not be blank: an empty or whitespace-only name is rejected.
    */
   readonly name: string;
 
@@ -56,15 +54,15 @@ export interface SchemaDef {
    * - at least one field;
    * - field names are unique and match `[A-Za-z_][A-Za-z0-9_]*`;
    * - `int` fields have an integer bit width from 1 to 32;
-   * - `bool` fields carry no extra metadata;
+   * - fields carry no metadata beyond their kind's keys: `bits` for `int`,
+   *   `values` for `enum`, and nothing extra for `bool`;
    * - `enum` fields list at least two unique, non-blank values; whitespace-only
    *   values are rejected;
    * - the total payload is at most 256 bits, where `int` contributes its bit
    *   width, `bool` contributes 1 bit, and `enum` contributes
    *   `ceil(log2(values.length))` bits.
    *
-   * Field order in the definition is not semantically significant: fields are
-   * canonicalized by name in code-unit order for ID generation and encoding.
+   * Field order in the definition is not semantically significant.
    */
   readonly fields: ReadonlyArray<DataField>;
 }
