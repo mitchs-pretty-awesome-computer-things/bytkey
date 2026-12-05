@@ -1,9 +1,10 @@
-import { cp, readdir } from "node:fs/promises";
+import { cp, mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { defineConfig } from "tsup";
 
 type TsupConfig = ReturnType<typeof defineConfig>;
 
+const OUT_DIR = "dist";
 const CONNECTORS_DIR = "src/connectors";
 const MIGRATIONS_DIR = "migrations";
 
@@ -11,10 +12,6 @@ function isMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-/**
- * Copy each connector's migrations into `dist` beside its bundled entry.
- * Connectors without a migrations folder are skipped.
- */
 async function copyMigrations(): Promise<void> {
   const entries = await readdir(CONNECTORS_DIR, { withFileTypes: true });
   const connectors = entries
@@ -23,16 +20,27 @@ async function copyMigrations(): Promise<void> {
     .toSorted();
 
   for (const connector of connectors) {
+    const source = join(CONNECTORS_DIR, connector, MIGRATIONS_DIR);
+
+    let files: Array<string>;
+
     try {
-      await cp(
-        join(CONNECTORS_DIR, connector, MIGRATIONS_DIR),
-        join("dist/connectors", connector, MIGRATIONS_DIR),
-        { recursive: true },
-      );
+      files = (await readdir(source, { withFileTypes: true }))
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".sql"))
+        .map((entry) => entry.name);
     } catch (error) {
       if (!isMissing(error)) {
         throw error;
       }
+
+      continue;
+    }
+
+    const destination = join(OUT_DIR, "connectors", connector, MIGRATIONS_DIR);
+    await mkdir(destination, { recursive: true });
+
+    for (const file of files) {
+      await cp(join(source, file), join(destination, file));
     }
   }
 }
@@ -48,7 +56,7 @@ const config: TsupConfig = defineConfig({
     "!src/connectors/**/*.spec.ts",
   ],
   format: ["esm"],
-  outDir: "dist",
+  outDir: OUT_DIR,
   // tsup 9 DTS needs the TypeScript compiler API, which typescript@7 no longer
   // ships. package.json aliases `typescript` to @typescript/typescript6 for
   // this; `typescript-7` keeps TS 7 for tsc typecheck. See tsup#1408.

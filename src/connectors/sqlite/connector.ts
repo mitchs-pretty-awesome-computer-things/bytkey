@@ -26,24 +26,21 @@ import {
 } from "../../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
 
-export interface Migration {
+export interface SqliteMigration {
   readonly version: number;
   readonly file: string;
 }
 
 /**
- * Migrations this module ships, in ascending version order.
- *
- * The manifest is explicit so every `.sql` file stays a real dependency across
- * bundling, and so `migrate` can apply only the versions a database lacks. Add
- * one entry per new file in `migrations/`.
+ * Explicit so bundlers keep every `.sql` file as a real dependency and
+ * `migrate` can apply only the versions a database lacks.
  */
-export const MIGRATIONS: ReadonlyArray<Migration> = [
-  { version: 1, file: "./migrations/0001_init.sql" },
-];
+export const SQLITE_MIGRATIONS: ReadonlyArray<SqliteMigration> = Object.freeze([
+  Object.freeze({ version: 1, file: "./migrations/0001_init.sql" }),
+]);
 
-/** Schema version this module ships, matching the last entry in `MIGRATIONS`. */
-export const SCHEMA_VERSION: number = MIGRATIONS.at(-1)?.version ?? 0;
+/** Schema version this module ships, matching the last entry in `SQLITE_MIGRATIONS`. */
+export const SCHEMA_VERSION: number = SQLITE_MIGRATIONS.at(-1)?.version ?? 0;
 
 const SQLITE_CONSTRAINT_PRIMARYKEY = 1555;
 const SQLITE_CONSTRAINT_UNIQUE = 2067;
@@ -89,7 +86,7 @@ function versionRecordSQL(version: number): string {
   return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${version}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
 }
 
-function migrationSQL({ version, file }: Migration): string {
+function migrationSQL({ version, file }: SqliteMigration): string {
   return `${readMigrationDDL(file).trimEnd()}\n\n${versionRecordSQL(version)}`;
 }
 
@@ -103,19 +100,21 @@ function migrationSQL({ version, file }: Migration): string {
  * input.
  */
 export function sqliteSchemaSQL(): string {
-  return `${MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
+  return `${SQLITE_MIGRATIONS.map(migrationSQL).join("\n\n")}\n`;
 }
 
 /**
  * Apply the shipped SQLite migrations a database does not have yet.
  *
- * Applies the pending entries of `MIGRATIONS` in version order and verifies the
- * required tables and version in one transaction, so a failure rolls back and
- * leaves the database exactly as it was. Idempotent: a database already at the
- * current schema version with the required tables is left untouched. A database
- * recorded at the current version but missing required tables has the current
- * migration re-applied. A database recorded at a newer version is rejected
- * before any write, since this library cannot know its shape.
+ * Applies the pending entries of `SQLITE_MIGRATIONS` in version order and
+ * verifies the required tables and version in one transaction, so a failure
+ * rolls back and leaves the database exactly as it was. Idempotent: a database
+ * already at the current schema version with the required tables gets no schema
+ * changes, though the busy timeout may still be raised. A database recorded at
+ * the current version but missing required tables is rejected before any write,
+ * because re-creating tables cannot restore the rows they held. A database
+ * recorded at a newer version is rejected before any write, since this library
+ * cannot know its shape. A closed connection throws the driver's raw error.
  */
 export function migrate(db: DatabaseSync): void {
   assertDatabaseSync(db, "migrate");
@@ -126,16 +125,19 @@ export function migrate(db: DatabaseSync): void {
     throw new StoreError(newerVersionMessage(version));
   }
 
+  if (version === SCHEMA_VERSION && !hasRequiredTables(db)) {
+    throw new StoreError(currentVersionMissingTablesMessage());
+  }
+
   ensureBusyTimeout(db);
 
-  if (version === SCHEMA_VERSION && hasRequiredTables(db)) {
+  if (version === SCHEMA_VERSION) {
     return;
   }
 
-  const pending =
-    version === SCHEMA_VERSION
-      ? MIGRATIONS.filter((migration) => migration.version === version)
-      : MIGRATIONS.filter((migration) => migration.version > version);
+  // An empty or NULL version table reads as 0, so it re-applies every
+  // migration; each migration is idempotent.
+  const pending = SQLITE_MIGRATIONS.filter((migration) => migration.version > version);
 
   try {
     db.exec("BEGIN");
@@ -184,7 +186,7 @@ function rollbackQuietly(db: DatabaseSync): void {
 }
 
 const DAMAGED_MIGRATION_TABLE_MESSAGE =
-  "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect it or reapply the migration.";
+  "Could not read the BytKey schema version from SQLite. The bytkey_migrations table may be damaged: inspect and restore it.";
 
 /**
  * Read the applied BytKey schema version, or 0 when none is recorded.
@@ -220,6 +222,10 @@ function newerVersionMessage(version: number): string {
 
 function missingTablesMessage(): string {
   return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`;
+}
+
+function currentVersionMissingTablesMessage(): string {
+  return `SQLite database records BytKey schema version ${SCHEMA_VERSION} but is missing required tables. migrate(db) will not repair it: restore the missing tables, or apply sqliteSchemaSQL() with your own migration runner to a fresh database.`;
 }
 
 function assertDatabaseSync(value: unknown, context: string): asserts value is DatabaseSync {
@@ -602,6 +608,7 @@ function isMemoryDatabaseFilename(filename: string): boolean {
  * Only the write paths map busy and locked failures to {@link StoreError}.
  * Reads, and any failure that is not busy or a unique violation, surface the
  * driver's raw error, including under contention or on a closed connection.
+ * Construction surfaces the driver's raw error on a closed connection too.
  *
  * For an in-memory database, build the connection yourself so you can migrate
  * it before connecting:

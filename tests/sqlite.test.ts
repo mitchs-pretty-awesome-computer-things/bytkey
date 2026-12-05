@@ -62,6 +62,16 @@ function schemaObjectNames(db: DatabaseSync, kind: "table" | "index"): Array<str
   return rows.map((row) => String(row.name)).toSorted();
 }
 
+function captureError(run: () => unknown): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+
+  throw new Error("expected the call to throw");
+}
+
 runStoreConformance("sqlite", () => connectorFor(memoryDatabase()));
 
 describe("sqliteConnector extras", () => {
@@ -226,21 +236,41 @@ describe("sqlite migrations", () => {
     expect(() => sqliteConnector({ db })).not.toThrow();
   });
 
-  it("re-applies the current migration when required tables are missing", async () => {
+  it("fails without repairing when required tables are missing at the current version", async () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
     migrate(db);
-    db.exec("DROP TABLE bytkey_schemas");
 
-    expect(() => sqliteConnector({ db })).toThrow(/missing the BytKey tables/);
-
-    migrate(db);
-
-    const { schemaStore } = connectorFor(db);
+    const { schemaStore, redemptionStore } = connectorFor(db);
     await schemaStore.registerSchema(conformanceSchemaDef);
-    await expect(schemaStore.getByID(conformanceSchema.id)).resolves.toMatchObject({
-      id: conformanceSchema.id,
-    });
+    const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+    const record = await redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
+
+    db.exec("DROP TABLE bytkey_schemas");
+    const exec = vi.spyOn(db, "exec");
+
+    expect(() => migrate(db)).toThrow(StoreError);
+    expect(() => migrate(db)).toThrow(/will not repair/);
+    expect(() => migrate(db)).toThrow(/missing required tables/);
+
+    expect(exec).not.toHaveBeenCalled();
+    expect(schemaObjectNames(db, "table")).toEqual(["bytkey_migrations", "bytkey_redemptions"]);
+    expect(db.prepare("SELECT version FROM bytkey_migrations").all()).toEqual([{ version: 1 }]);
+    expect(db.prepare("SELECT id FROM bytkey_redemptions").all()).toEqual([{ id: record.id }]);
+  });
+
+  it("surfaces the driver's raw error for a closed connection", () => {
+    const db = new DatabaseSync(":memory:");
+    migrate(db);
+    db.close();
+
+    const migrationError = captureError(() => migrate(db));
+    const constructorError = captureError(() => sqliteConnector({ db }));
+
+    expect(migrationError).not.toBeInstanceOf(StoreError);
+    expect(constructorError).not.toBeInstanceOf(StoreError);
+    expect((migrationError as { readonly code?: string }).code).toBe("ERR_INVALID_STATE");
+    expect((constructorError as { readonly code?: string }).code).toBe("ERR_INVALID_STATE");
   });
 
   it("rejects migrating inside an existing transaction with StoreError", () => {
