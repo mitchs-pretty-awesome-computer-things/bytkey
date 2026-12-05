@@ -32,6 +32,8 @@ export { AbstractRedemptionStore, AbstractSchemaStore, type BytKeyConnector } fr
 
 export { getSchemaID } from "./util/schema.ts";
 
+export type { Migration } from "./util/migrations.ts";
+
 export { decode, encode, type DecodedCode, type EncodedCode } from "./codec.ts";
 
 export { mint, type Secret, verify, type VerifyOptions } from "./core.ts";

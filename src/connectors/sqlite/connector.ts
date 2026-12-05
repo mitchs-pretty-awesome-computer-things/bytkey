@@ -25,17 +25,13 @@ import {
   resolveListRedemptionsOptions,
 } from "../../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
-
-export interface SqliteMigration {
-  readonly version: number;
-  readonly file: string;
-}
+import type { Migration } from "../../util/migrations.ts";
 
 /**
  * Explicit so bundlers keep every `.sql` file as a real dependency and
  * `migrate` can apply only the versions a database lacks.
  */
-export const SQLITE_MIGRATIONS: ReadonlyArray<SqliteMigration> = Object.freeze([
+export const SQLITE_MIGRATIONS: ReadonlyArray<Migration> = Object.freeze([
   Object.freeze({ version: 1, file: "./migrations/0001_init.sql" }),
 ]);
 
@@ -86,7 +82,7 @@ function versionRecordSQL(version: number): string {
   return `INSERT OR IGNORE INTO bytkey_migrations (version, appliedAt) VALUES (${version}, CAST(strftime('%s', 'now') AS INTEGER) * 1000);`;
 }
 
-function migrationSQL({ version, file }: SqliteMigration): string {
+function migrationSQL({ version, file }: Migration): string {
   return `${readMigrationDDL(file).trimEnd()}\n\n${versionRecordSQL(version)}`;
 }
 
