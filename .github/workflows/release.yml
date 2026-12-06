@@ -1,68 +1,164 @@
 name: Release
 
+# Publish only from a published GitHub Release. Retry a failed run by re-running
+# this workflow from the Release UI; publish a new version with a new Release tag.
+# There is no workflow_dispatch.
 on:
   release:
-    types: [published]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to validate against (e.g. v0.1.0)"
-        required: true
+    types:
+      - published
 
-env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
 
 jobs:
-  quality:
-    name: Quality checks
-    uses: ./.github/workflows/quality.yml
-    permissions:
-      contents: read
-
-  tests:
-    name: Test matrix
-    uses: ./.github/workflows/tests.yml
-    permissions:
-      contents: read
-
-  publish-npm:
-    name: Publish to NPM
-    needs: [quality, tests]
+  version-guard:
+    name: Check release tag matches package.json
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "26"
-          registry-url: https://registry.npmjs.org/
+          node-version: 26
+
+      - name: Compare release tag with package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_IS_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_TAG" == *"+"* ]]; then
+            echo "::error::Release tag '$RELEASE_TAG' contains build metadata (+...), which npm ignores and cannot resolve unambiguously."
+            echo "Use a plain vX.Y.Z or vX.Y.Z-<alpha|beta|rc>[.N] tag."
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
+            echo "::error::Release tag '$RELEASE_TAG' is not a vX.Y.Z version (optionally with an alpha, beta or rc prerelease)."
+            exit 1
+          fi
+          version="${RELEASE_TAG#v}"
+
+          package_version="$(node -p "require('./package.json').version")"
+
+          if [ "$package_version" != "$version" ]; then
+            echo "::error::package.json version is $package_version but release $RELEASE_TAG requires $version."
+            echo "Bump package.json to $version in a PR, merge it, then cut the Release from that commit."
+            exit 1
+          fi
+
+          if [[ "$version" == *-* ]]; then
+            version_is_prerelease=true
+          else
+            version_is_prerelease=false
+          fi
+
+          if [ "$version_is_prerelease" != "$RELEASE_IS_PRERELEASE" ]; then
+            echo "::error::Release prerelease flag is '$RELEASE_IS_PRERELEASE' but version '$version' implies prerelease=$version_is_prerelease."
+            echo "Set the Release's prerelease flag to match the version."
+            exit 1
+          fi
+
+  publish:
+    name: Publish npm package
+    needs: version-guard
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: latest
+          bun-version: 1.4.5
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Validate release versions
+      - name: Type check
+        run: bun run typecheck
+
+      - name: Test
+        run: bun run test
+
+      - name: Build
+        run: bun run build
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+          scope: "@mpact"
+
+      - name: Check version is not already published
         run: |
-          VERSION="${RELEASE_TAG#v}"
-          PKG_VERSION=$(jq -r '.version' package.json)
-          if [ "$VERSION" != "$PKG_VERSION" ]; then
-            echo "Release tag/version mismatch: tag=$VERSION package.json=$PKG_VERSION"
+          set -euo pipefail
+
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+
+          if npm view "$name@$version" version > /dev/null 2>&1; then
+            echo "::error::$name@$version is already published to npm."
+            echo "Bump package.json to a new version in a PR, merge it, then cut a new Release from that commit."
             exit 1
           fi
 
-      - name: Build package
-        run: npm run prepublishOnly
+      # Intentionally a smoke check: a successful dry run proves the tarball is
+      # publishable without asserting its contents, which would need maintenance.
+      - name: Smoke test published tarball
+        run: npm pack --dry-run
 
-      - name: Publish to NPM
-        run: npm publish --provenance --access public
+      # First publish uses NPM_TOKEN because npm trusted publishing cannot
+      # authenticate a package that does not exist yet. After the first successful
+      # publish, configure the npm trusted publisher for this release workflow and
+      # remove the NPM_TOKEN secret so publishing runs on OIDC with provenance.
+      - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+
+          dist_tag=""
+          prerelease="${version#*-}"
+          case "$prerelease" in
+            alpha*) dist_tag="alpha" ;;
+            beta*) dist_tag="beta" ;;
+            rc*) dist_tag="rc" ;;
+          esac
+
+          publish_args=(--access public)
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off)."
+          else
+            publish_args+=(--provenance)
+            echo "Publishing $name@$version with OIDC trusted publishing and provenance."
+          fi
+
+          if [ -n "$dist_tag" ]; then
+            publish_args+=(--tag "$dist_tag")
+            echo "Using prerelease dist-tag $dist_tag"
+          fi
+
+          npm publish "${publish_args[@]}"

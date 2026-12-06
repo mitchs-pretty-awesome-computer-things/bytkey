@@ -1,15 +1,14 @@
 name: Tests
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 jobs:
   test-matrix:
     name: Cross-runtime test matrix
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
