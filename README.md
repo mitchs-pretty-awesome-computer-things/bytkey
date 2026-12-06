@@ -22,7 +22,7 @@ bun add @mpact/bytkey
 
 ```ts
 import { decode, mint, verify, type SchemaDef } from "@mpact/bytkey";
-import { inMemoryConnector } from "@mpact/bytkey/in-memory";
+import { InMemoryConnector } from "@mpact/bytkey/in-memory";
 
 const schema = {
   name: "gift-card",
@@ -40,7 +40,7 @@ if (!secret) {
 }
 
 // Registers the schema and keeps redemption records in this process.
-const connector = await inMemoryConnector({ schemas: [schema] });
+const connector = new InMemoryConnector({ schemas: [schema] });
 
 // Mint a signed code. Nothing is stored yet.
 const code = mint(schema, { amount: 4200, tier: "gold", giftWrap: true }, secret);
@@ -53,7 +53,7 @@ const verified = await verify(schema, code, secret);
 
 // Verify, store the record, and reject a second redemption of the same code.
 // redeem verifies again; the verify above is only an early-check demo.
-const record = await connector.redemptionStore.redeem(schema, code, secret);
+const record = await connector.redeem(schema, code, secret);
 
 console.log({ code, preview, verified, record });
 ```
@@ -62,16 +62,16 @@ console.log({ code, preview, verified, record });
 
 ## Migrations
 
-`sqliteConnector` requires a migrated database. Migrations are explicit: the connector never runs DDL.
+`SqliteConnector` requires a migrated database. Migrations are explicit: the connector never runs DDL.
 
 ```ts
 import { DatabaseSync } from "node:sqlite";
-import { migrate, sqliteConnector } from "@mpact/bytkey/sqlite";
+import { migrate, SqliteConnector } from "@mpact/bytkey/sqlite";
 
 const db = new DatabaseSync("bytkey.db");
 migrate(db);
 
-const connector = sqliteConnector({ db });
+const connector = new SqliteConnector({ db });
 ```
 
 ## Code format

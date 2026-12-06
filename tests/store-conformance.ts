@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readFrame, writeFrame } from "../src/codec.ts";
 import {
   AlreadyRedeemedError,
+  type BytKeyConnector,
   decode,
   getSchemaID,
   InvalidCodeError,
@@ -109,9 +110,9 @@ function recordID(record: Redemption<Schema>): string {
 }
 
 /**
- * The store pair every connector must provide for the shared contract.
+ * A connector narrowed to the queryable stores the tests use.
  */
-export interface ConformanceConnector<Extra = unknown> {
+export interface ConformanceConnector<Extra = unknown> extends BytKeyConnector<Extra> {
   readonly schemaStore: QueryableSchemaStore;
   readonly redemptionStore: QueryableRedemptionStore<Extra>;
 }
@@ -452,6 +453,37 @@ export function runStoreConformance<Extra = unknown>(
 
       await expect(redemptionStore.isRedeemed(id)).resolves.toBe(false);
       await expect(redemptionStore.listRedemptions()).resolves.toHaveLength(0);
+    });
+  });
+
+  describe(`${name} connector redeem proxy`, () => {
+    it("verifies, stores, and reads back through the connector", async () => {
+      const { schemaStore, redemptionStore, redeem } = await create();
+      await schemaStore.registerSchema(conformanceSchemaDef);
+      const extra = { note: "proxy redemption" };
+      const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+      const { id } = decode(conformanceSchema, code);
+
+      const record = await redeem(conformanceSchemaDef, code, conformanceSecret, extra as Extra);
+
+      expect(record.id).toBe(id);
+      expect(record.schemaID).toBe(conformanceSchema.id);
+      expect(record.data).toEqual(conformanceData);
+      expect(record.extra).toEqual(extra);
+      await expect(redemptionStore.isRedeemed(id)).resolves.toBe(true);
+      await expect(redemptionStore.getRedemptionByID(id)).resolves.toEqual(record);
+    });
+
+    it("rejects a replay through the connector and keeps the first record", async () => {
+      const { redeem } = await create();
+      const code = mint(conformanceSchema, conformanceData, conformanceSecret);
+
+      const first = await redeem(conformanceSchema, code, conformanceSecret);
+
+      const replay = redeem(conformanceSchema, code, conformanceSecret);
+
+      await expect(replay).rejects.toBeInstanceOf(AlreadyRedeemedError);
+      await expect(replay).rejects.toMatchObject({ id: first.id });
     });
   });
 }

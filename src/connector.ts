@@ -9,16 +9,57 @@ import { getSchemaID, resolveSchemaID, validateSchemaDef } from "./util/schema.t
 import { withMinDelay } from "./util/timing.ts";
 
 /**
- * A connector bundles the schema and redemption stores used by BytKey core.
- *
- * Connectors provide a consistent pair of stores.
+ * A connector bundles the schema and redemption stores used by BytKey core,
+ * plus a `redeem` proxy over the redemption store.
  */
-export interface BytKeyConnector {
+export interface BytKeyConnector<Extra = unknown> {
   /** Store for schema registration and lookup. */
   readonly schemaStore: SchemaStore;
 
   /** Store for atomic code redemption and redemption lookup. */
-  readonly redemptionStore: RedemptionStore;
+  readonly redemptionStore: RedemptionStore<Extra>;
+
+  /**
+   * Verify a code and atomically redeem it, with the same contract as
+   * {@link RedemptionStore["redeem"]}.
+   */
+  redeem<T extends SchemaDef>(
+    schema: T,
+    code: string,
+    secret: Secret,
+    extra?: Extra | undefined,
+    opts?: RedeemOptions | null,
+  ): Promise<Redemption<T, Extra>>;
+}
+
+/**
+ * Optional base class for {@link BytKeyConnector} implementations.
+ *
+ * Supplies the `redeem` proxy, so a connector only implements its stores.
+ */
+export abstract class AbstractBytKeyConnector<Extra = unknown> implements BytKeyConnector<Extra> {
+  abstract readonly schemaStore: SchemaStore;
+
+  abstract readonly redemptionStore: RedemptionStore<Extra>;
+
+  constructor() {
+    // Destructured `const { redeem } = connector` relies on this binding.
+    this.redeem = this.redeem.bind(this);
+  }
+
+  /**
+   * Redeem through {@link redemptionStore}; see
+   * {@link BytKeyConnector["redeem"]} for the full contract.
+   */
+  async redeem<T extends SchemaDef>(
+    schema: T,
+    code: string,
+    secret: Secret,
+    extra?: Extra | undefined,
+    opts?: RedeemOptions | null,
+  ): Promise<Redemption<T, Extra>> {
+    return this.redemptionStore.redeem(schema, code, secret, extra, opts);
+  }
 }
 
 /**

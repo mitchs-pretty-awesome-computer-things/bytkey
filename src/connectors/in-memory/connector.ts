@@ -6,9 +6,9 @@
  */
 
 import {
+  AbstractBytKeyConnector,
   AbstractRedemptionStore,
   AbstractSchemaStore,
-  type BytKeyConnector,
 } from "../../connector.ts";
 import { AlreadyRedeemedError } from "../../errors.ts";
 import {
@@ -19,6 +19,7 @@ import {
   resolveListRedemptionsOptions,
 } from "../../redemption.ts";
 import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
+import { getSchemaID, validateSchemaDef } from "../../util/schema.ts";
 
 /**
  * In-memory implementation of `SchemaStore`.
@@ -28,6 +29,20 @@ import type { QueryableSchemaStore, Schema, SchemaDef } from "../../schema.ts";
  */
 export class InMemorySchemaStore extends AbstractSchemaStore implements QueryableSchemaStore {
   readonly #schemas = new Map<string, Schema>();
+
+  /**
+   * @param schemas - Definitions to register at construction.
+   */
+  constructor(schemas?: ReadonlyArray<SchemaDef>) {
+    super();
+
+    for (const schemaDef of schemas ?? []) {
+      validateSchemaDef(schemaDef);
+
+      const id = getSchemaID(schemaDef);
+      this.#schemas.set(id, { ...schemaDef, id });
+    }
+  }
 
   protected async persistSchema(schema: Schema): Promise<void> {
     this.#schemas.set(schema.id, schema);
@@ -147,29 +162,21 @@ function copyExtra<Extra>(extra: Extra): Extra {
 /**
  * Connector bundle backed by in-memory stores.
  */
-export interface InMemoryConnector<Extra = unknown> extends BytKeyConnector {
+export class InMemoryConnector<Extra = unknown> extends AbstractBytKeyConnector<Extra> {
   /** In-memory schema store. */
   readonly schemaStore: InMemorySchemaStore;
 
   /** In-memory redemption store. */
   readonly redemptionStore: InMemoryRedemptionStore<Extra>;
-}
 
-/**
- * Factory for the in-memory reference connector.
- *
- * @param options - Optional initialization options.
- * @param options.schemas - Schemas to register before the connector is returned.
- * Useful for tests and for deployments with a static, known schema catalog.
- */
-export async function inMemoryConnector<Extra = unknown>(options?: {
-  readonly schemas?: ReadonlyArray<SchemaDef>;
-}): Promise<InMemoryConnector<Extra>> {
-  const schemaStore = new InMemorySchemaStore();
-  await Promise.all((options?.schemas ?? []).map((schema) => schemaStore.registerSchema(schema)));
+  /**
+   * @param options - Optional initialization options.
+   * @param options.schemas - Schemas to register during construction.
+   */
+  constructor(options?: { readonly schemas?: ReadonlyArray<SchemaDef> }) {
+    super();
 
-  return {
-    schemaStore,
-    redemptionStore: new InMemoryRedemptionStore<Extra>(),
-  };
+    this.schemaStore = new InMemorySchemaStore(options?.schemas);
+    this.redemptionStore = new InMemoryRedemptionStore<Extra>();
+  }
 }
