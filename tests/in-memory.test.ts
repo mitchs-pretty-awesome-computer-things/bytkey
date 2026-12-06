@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inMemoryConnector } from "../src/connectors/in-memory/connector.ts";
+import { InMemoryConnector } from "../src/connectors/in-memory/connector.ts";
 import { mint } from "../src/index.ts";
 import {
   conformanceData,
@@ -14,11 +14,11 @@ import {
  */
 const uncloneableRun = (): number => 42;
 
-runStoreConformance("in-memory", async () => inMemoryConnector());
+runStoreConformance("in-memory", () => new InMemoryConnector());
 
 describe("InMemoryRedemptionStore extras", () => {
   it("copies extra on write and read so caller mutation cannot corrupt the store", async () => {
-    const { redemptionStore } = await inMemoryConnector<{ note: string }>();
+    const { redemptionStore } = new InMemoryConnector<{ note: string }>();
     const extra = { note: "original" };
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
 
@@ -41,7 +41,7 @@ describe("InMemoryRedemptionStore extras", () => {
   });
 
   it("shares extra payloads that cannot be cloned", async () => {
-    const { redemptionStore } = await inMemoryConnector<{ readonly run: () => number }>();
+    const { redemptionStore } = new InMemoryConnector<{ readonly run: () => number }>();
     const extra = { run: uncloneableRun };
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
 
@@ -54,9 +54,9 @@ describe("InMemoryRedemptionStore extras", () => {
   });
 });
 
-describe("inMemoryConnector factory", () => {
+describe("InMemoryConnector construction", () => {
   it("pre-registers schemas supplied in options", async () => {
-    const { schemaStore } = await inMemoryConnector({ schemas: [conformanceSchemaDef] });
+    const { schemaStore } = new InMemoryConnector({ schemas: [conformanceSchemaDef] });
 
     const schema = await schemaStore.getByID(conformanceSchema.id);
     expect(schema).not.toBeNull();

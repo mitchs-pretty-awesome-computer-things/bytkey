@@ -11,9 +11,9 @@
 import { readFileSync } from "node:fs";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
+  AbstractBytKeyConnector,
   AbstractRedemptionStore,
   AbstractSchemaStore,
-  type BytKeyConnector,
 } from "../../connector.ts";
 import { AlreadyRedeemedError, StoreError } from "../../errors.ts";
 import {
@@ -209,7 +209,7 @@ function newerVersionMessage(version: number): string {
 }
 
 function missingTablesMessage(): string {
-  return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`;
+  return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector.`;
 }
 
 function currentVersionMissingTablesMessage(): string {
@@ -484,7 +484,7 @@ export class SqliteRedemptionStore<Extra = unknown>
 }
 
 /**
- * Options for {@link sqliteConnector}.
+ * Options for {@link SqliteConnector}.
  *
  * Pass `filename` to let the connector own a file-backed connection, or `db` to
  * share an open connection the caller owns. An in-memory database must be
@@ -503,20 +503,52 @@ export type SqliteConnectorOptions =
 /**
  * Connector bundle backed by a SQLite database.
  *
+ * Requires a migrated database: call {@link migrate} or apply the SQL from
+ * {@link sqliteSchemaSQL} first, because the connector never runs DDL.
+ *
  * `Extra` is stored as JSON text, so it must be JSON-serializable: a circular
  * value throws the natural `TypeError` from `JSON.stringify`. Omitting `extra`
  * leaves the column `NULL`, while an explicit `null` is stored as JSON `null`,
  * and the two stay distinct on read.
  *
+ * Only the write paths map busy and locked failures to {@link StoreError};
+ * other failures surface the driver's raw error.
+ *
  * `close()` closes a connector-owned connection. For an external `db`, close
  * the database yourself.
  */
-export interface SqliteConnector<Extra = unknown> extends BytKeyConnector {
+export class SqliteConnector<Extra = unknown> extends AbstractBytKeyConnector<Extra> {
   /** SQLite schema store. */
   readonly schemaStore: SqliteSchemaStore;
 
   /** SQLite redemption store. */
   readonly redemptionStore: SqliteRedemptionStore<Extra>;
+
+  readonly #db: DatabaseSync;
+  readonly #owned: boolean;
+  #closed = false;
+
+  constructor(options: SqliteConnectorOptions) {
+    super();
+
+    const { db, owned } = resolveDatabase(options);
+
+    try {
+      ensureBusyTimeout(db);
+      assertMigrated(db);
+    } catch (error) {
+      if (owned) {
+        db.close();
+      }
+
+      throw error;
+    }
+
+    this.#db = db;
+    this.#owned = owned;
+    this.schemaStore = new SqliteSchemaStore(db);
+    this.redemptionStore = new SqliteRedemptionStore<Extra>(db);
+  }
 
   /**
    * Close the connector-owned database. Calling it more than once is a no-op.
@@ -524,7 +556,20 @@ export interface SqliteConnector<Extra = unknown> extends BytKeyConnector {
    * Throws {@link StoreError} when the connector wraps an external database,
    * which the caller owns.
    */
-  close(): void;
+  close(): void {
+    if (!this.#owned) {
+      throw new StoreError(
+        "This SQLite connector uses an external database; close it through the caller-owned connection.",
+      );
+    }
+
+    if (this.#closed) {
+      return;
+    }
+
+    this.#db.close();
+    this.#closed = true;
+  }
 }
 
 interface ResolvedDatabase {
@@ -538,31 +583,31 @@ interface ResolvedDatabase {
 function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
   if (typeof options !== "object" || options === null) {
     throw new TypeError(
-      "sqliteConnector requires an options object: pass { filename } for a file the connector owns, or { db } for a connection you own.",
+      "SqliteConnector requires an options object: pass { filename } for a file the connector owns, or { db } for a connection you own.",
     );
   }
 
   const { filename, db }: { readonly filename?: unknown; readonly db?: unknown } = options;
 
   if (filename !== undefined && db !== undefined) {
-    throw new TypeError("sqliteConnector accepts either { filename } or { db }, not both");
+    throw new TypeError("SqliteConnector accepts either { filename } or { db }, not both");
   }
 
   if (db !== undefined) {
-    assertDatabaseSync(db, "sqliteConnector option `db`");
+    assertDatabaseSync(db, "SqliteConnector option `db`");
 
     return { db, owned: false };
   }
 
   if (typeof filename !== "string" || filename.length === 0) {
     throw new TypeError(
-      "sqliteConnector requires a non-empty `filename` or an open `db`. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass { db }.",
+      "SqliteConnector requires a non-empty `filename` or an open `db`. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass { db }.",
     );
   }
 
   if (isMemoryDatabaseFilename(filename)) {
     throw new TypeError(
-      "sqliteConnector cannot own an in-memory database: an owned connection would be empty and could never be migrated. Open it with new DatabaseSync(':memory:'), call migrate(db), then pass { db }.",
+      "SqliteConnector cannot own an in-memory database: an owned connection would be empty and could never be migrated. Open it with new DatabaseSync(':memory:'), call migrate(db), then pass { db }.",
     );
   }
 
@@ -571,64 +616,4 @@ function resolveDatabase(options: SqliteConnectorOptions): ResolvedDatabase {
 
 function isMemoryDatabaseFilename(filename: string): boolean {
   return filename === ":memory:" || filename.startsWith("file::memory:");
-}
-
-/**
- * Create a SQLite connector.
- *
- * The database must already be migrated: call {@link migrate} or apply the SQL
- * from {@link sqliteSchemaSQL} first. The connector never runs DDL.
- *
- * Only the write paths map busy and locked failures to {@link StoreError}.
- * Reads, and any failure that is not busy or a unique violation, surface the
- * driver's raw error, including under contention or on a closed connection.
- * Construction surfaces the driver's raw error on a closed connection too.
- *
- * For an in-memory database, build the connection yourself so you can migrate
- * it before connecting:
- *
- * ```ts
- * const db = new DatabaseSync(":memory:");
- * migrate(db);
- * const connector = sqliteConnector({ db });
- * ```
- *
- * @param options - Connection options.
- */
-export function sqliteConnector<Extra = unknown>(
-  options: SqliteConnectorOptions,
-): SqliteConnector<Extra> {
-  const { db, owned } = resolveDatabase(options);
-
-  try {
-    ensureBusyTimeout(db);
-    assertMigrated(db);
-  } catch (error) {
-    if (owned) {
-      db.close();
-    }
-
-    throw error;
-  }
-
-  let closed = false;
-
-  return {
-    schemaStore: new SqliteSchemaStore(db),
-    redemptionStore: new SqliteRedemptionStore<Extra>(db),
-    close(): void {
-      if (!owned) {
-        throw new StoreError(
-          "This SQLite connector uses an external database; close it through the caller-owned connection.",
-        );
-      }
-
-      if (closed) {
-        return;
-      }
-
-      db.close();
-      closed = true;
-    },
-  };
 }

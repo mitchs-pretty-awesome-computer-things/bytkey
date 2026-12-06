@@ -28,7 +28,12 @@ export {
   StoreError,
 } from "./errors.ts";
 
-export { AbstractRedemptionStore, AbstractSchemaStore, type BytKeyConnector } from "./connector.ts";
+export {
+  AbstractBytKeyConnector,
+  AbstractRedemptionStore,
+  AbstractSchemaStore,
+  type BytKeyConnector,
+} from "./connector.ts";
 
 export { getSchemaID } from "./util/schema.ts";
 

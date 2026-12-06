@@ -4,11 +4,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  type SqliteConnector,
+  SqliteConnector,
   type SqliteConnectorOptions,
   SqliteRedemptionStore,
   migrate,
-  sqliteConnector,
   sqliteSchemaSQL,
 } from "../src/connectors/sqlite/connector.ts";
 import { AlreadyRedeemedError, decode, mint, StoreError } from "../src/index.ts";
@@ -45,7 +44,7 @@ function memoryDatabase(): DatabaseSync {
 }
 
 function connectorFor(db: DatabaseSync): SqliteConnector {
-  return sqliteConnector({ db });
+  return new SqliteConnector({ db });
 }
 
 function tempDatabasePath(): string {
@@ -74,9 +73,9 @@ function captureError(run: () => unknown): unknown {
 
 runStoreConformance("sqlite", () => connectorFor(memoryDatabase()));
 
-describe("sqliteConnector extras", () => {
+describe("SqliteConnector extras", () => {
   it("stores extra as a snapshot, not a reference", async () => {
-    const { redemptionStore } = sqliteConnector<{ note: string }>({ db: memoryDatabase() });
+    const { redemptionStore } = new SqliteConnector<{ note: string }>({ db: memoryDatabase() });
     const extra = { note: "first redemption" };
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
 
@@ -97,9 +96,9 @@ describe("sqlite migrations", () => {
     const db = new DatabaseSync(":memory:");
     databases.push(db);
 
-    expect(() => sqliteConnector({ db })).toThrow(StoreError);
-    expect(() => sqliteConnector({ db })).toThrow(/migrate/);
-    expect(() => sqliteConnector({ db })).toThrow(/new DatabaseSync\(':memory:'\)/);
+    expect(() => new SqliteConnector({ db })).toThrow(StoreError);
+    expect(() => new SqliteConnector({ db })).toThrow(/migrate/);
+    expect(() => new SqliteConnector({ db })).toThrow(/sqliteSchemaSQL/);
 
     expect(db.prepare("SELECT 1 AS one").get()).toEqual({ one: 1 });
   });
@@ -107,7 +106,7 @@ describe("sqlite migrations", () => {
   it("does not leave an owned connection open when tables are missing", () => {
     const filename = tempDatabasePath();
 
-    expect(() => sqliteConnector({ filename })).toThrow(StoreError);
+    expect(() => new SqliteConnector({ filename })).toThrow(StoreError);
 
     const db = new DatabaseSync(filename);
     databases.push(db);
@@ -152,7 +151,7 @@ describe("sqlite migrations", () => {
     databases.push(db);
     db.exec("CREATE TABLE bytkey_migrations (other TEXT)");
 
-    expect(() => sqliteConnector({ db })).toThrow(StoreError);
+    expect(() => new SqliteConnector({ db })).toThrow(StoreError);
   });
 
   it("wraps a non-integer schema version in StoreError", () => {
@@ -163,7 +162,7 @@ describe("sqlite migrations", () => {
 
     expect(() => migrate(db)).toThrow(StoreError);
     expect(() => migrate(db)).toThrow(/damaged/);
-    expect(() => sqliteConnector({ db })).toThrow(/damaged/);
+    expect(() => new SqliteConnector({ db })).toThrow(/damaged/);
   });
 
   it("rejects a database from a newer schema version", () => {
@@ -176,7 +175,7 @@ describe("sqlite migrations", () => {
     expect(() => migrate(db)).toThrow(StoreError);
     expect(() => migrate(db)).toThrow(/schema version 2/);
     expect(db.prepare("SELECT version FROM bytkey_migrations").all()).toEqual([{ version: 2 }]);
-    expect(() => sqliteConnector({ db })).toThrow(/schema version 2/);
+    expect(() => new SqliteConnector({ db })).toThrow(/schema version 2/);
   });
 
   it("rejects a newer schema version before BEGIN or any write", () => {
@@ -202,10 +201,10 @@ describe("sqlite migrations", () => {
     migrate(db);
     db.exec("DELETE FROM bytkey_migrations");
 
-    expect(() => sqliteConnector({ db })).toThrow(/schema version/);
+    expect(() => new SqliteConnector({ db })).toThrow(/schema version/);
 
     migrate(db);
-    expect(() => sqliteConnector({ db })).not.toThrow();
+    expect(() => new SqliteConnector({ db })).not.toThrow();
   });
 
   it("fails without repairing when required tables are missing at the current version", async () => {
@@ -237,7 +236,7 @@ describe("sqlite migrations", () => {
     db.close();
 
     const migrationError = captureError(() => migrate(db));
-    const constructorError = captureError(() => sqliteConnector({ db }));
+    const constructorError = captureError(() => new SqliteConnector({ db }));
 
     expect(migrationError).not.toBeInstanceOf(StoreError);
     expect(constructorError).not.toBeInstanceOf(StoreError);
@@ -295,7 +294,7 @@ describe("sqlite connection lifecycle", () => {
     databases.push(migrationConnection);
     migrate(migrationConnection);
 
-    const first = sqliteConnector({ filename });
+    const first = new SqliteConnector({ filename });
     await first.schemaStore.registerSchema(conformanceSchemaDef);
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
     const record = await first.redemptionStore.redeem(conformanceSchema, code, conformanceSecret);
@@ -305,7 +304,7 @@ describe("sqlite connection lifecycle", () => {
     await expect(first.schemaStore.getByID(conformanceSchema.id)).rejects.toThrow(/not open/);
 
     const reopened = new DatabaseSync(filename);
-    const second = sqliteConnector({ db: reopened });
+    const second = new SqliteConnector({ db: reopened });
 
     try {
       await expect(second.schemaStore.getByID(conformanceSchema.id)).resolves.toMatchObject({
@@ -325,8 +324,8 @@ describe("sqlite connection lifecycle", () => {
     databases.push(migrationConnection);
     migrate(migrationConnection);
 
-    const first = sqliteConnector({ filename });
-    const second = sqliteConnector({ filename });
+    const first = new SqliteConnector({ filename });
+    const second = new SqliteConnector({ filename });
     const code = mint(conformanceSchema, conformanceData, conformanceSecret);
 
     try {
@@ -355,7 +354,7 @@ describe("sqlite connection lifecycle", () => {
     databases.push(migrationConnection);
     migrate(migrationConnection);
 
-    const connector = sqliteConnector({ filename });
+    const connector = new SqliteConnector({ filename });
     connector.close();
     expect(() => connector.close()).not.toThrow();
   });
@@ -374,9 +373,9 @@ describe("sqlite connection lifecycle", () => {
   });
 });
 
-describe("sqliteConnector usage", () => {
+describe("SqliteConnector usage", () => {
   it("requires connection options", () => {
-    expect(() => (sqliteConnector as unknown as () => unknown)()).toThrow(TypeError);
+    expect(() => new (SqliteConnector as unknown as new () => unknown)()).toThrow(TypeError);
   });
 
   it.each([
@@ -387,15 +386,17 @@ describe("sqliteConnector usage", () => {
     { label: "a non-object db", options: { db: "not a database" } },
     { label: "a db without sqlite methods", options: { db: {} } },
   ])("rejects $label with TypeError", ({ options }) => {
-    expect(() => sqliteConnector(options as unknown as SqliteConnectorOptions)).toThrow(TypeError);
+    expect(() => new SqliteConnector(options as unknown as SqliteConnectorOptions)).toThrow(
+      TypeError,
+    );
   });
 
   it("rejects an owned in-memory filename with the { db } hint", () => {
-    expect(() => sqliteConnector({ filename: ":memory:" })).toThrow(TypeError);
-    expect(() => sqliteConnector({ filename: ":memory:" })).toThrow(
+    expect(() => new SqliteConnector({ filename: ":memory:" })).toThrow(TypeError);
+    expect(() => new SqliteConnector({ filename: ":memory:" })).toThrow(
       /new DatabaseSync\(':memory:'\)/,
     );
-    expect(() => sqliteConnector({ filename: "file::memory:" })).toThrow(/in-memory/);
+    expect(() => new SqliteConnector({ filename: "file::memory:" })).toThrow(/in-memory/);
   });
 
   it("rejects a non-database passed to migrate", () => {
@@ -405,8 +406,12 @@ describe("sqliteConnector usage", () => {
   it("rejects both connection options at once", () => {
     const db = memoryDatabase();
 
-    expect(() =>
-      sqliteConnector({ filename: tempDatabasePath(), db } as unknown as SqliteConnectorOptions),
+    expect(
+      () =>
+        new SqliteConnector({
+          filename: tempDatabasePath(),
+          db,
+        } as unknown as SqliteConnectorOptions),
     ).toThrow(/not both/);
   });
 });
