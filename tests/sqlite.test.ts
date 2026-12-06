@@ -98,7 +98,7 @@ describe("sqlite migrations", () => {
 
     expect(() => new SqliteConnector({ db })).toThrow(StoreError);
     expect(() => new SqliteConnector({ db })).toThrow(/migrate/);
-    expect(() => new SqliteConnector({ db })).toThrow(/new DatabaseSync\(':memory:'\)/);
+    expect(() => new SqliteConnector({ db })).toThrow(/sqliteSchemaSQL/);
 
     expect(db.prepare("SELECT 1 AS one").get()).toEqual({ one: 1 });
   });

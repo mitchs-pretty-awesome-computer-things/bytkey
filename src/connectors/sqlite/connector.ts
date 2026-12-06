@@ -209,7 +209,7 @@ function newerVersionMessage(version: number): string {
 }
 
 function missingTablesMessage(): string {
-  return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector. For an in-memory database, open it with new DatabaseSync(':memory:'), call migrate(db), then pass it as { db }.`;
+  return `SQLite database is missing the BytKey tables for schema version ${SCHEMA_VERSION}. Call migrate(db) from @mpact/bytkey/sqlite, or apply sqliteSchemaSQL() with your own migration runner, before creating the connector.`;
 }
 
 function currentVersionMissingTablesMessage(): string {
