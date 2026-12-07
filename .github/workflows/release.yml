@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name }}
+  group: npm-publish
   cancel-in-progress: false
 
 jobs:
@@ -43,7 +43,7 @@ jobs:
             echo "Use a plain vX.Y.Z or vX.Y.Z-<alpha|beta|rc>[.N] tag."
             exit 1
           fi
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)(\.[0-9]+)?)?$ ]]; then
             echo "::error::Release tag '$RELEASE_TAG' is not a vX.Y.Z version (optionally with an alpha, beta or rc prerelease)."
             exit 1
           fi
@@ -74,6 +74,8 @@ jobs:
     needs: version-guard
     runs-on: ubuntu-latest
     environment: publish
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     permissions:
       id-token: write
       contents: read
@@ -91,6 +93,12 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Check formatting
+        run: bun run fmt:check
 
       - name: Type check
         run: bun run typecheck
@@ -127,11 +135,36 @@ jobs:
       - name: Smoke test published tarball
         run: npm pack --dry-run
 
+      - name: Resolve npm dist-tag
+        run: |
+          set -euo pipefail
+
+          version="$(node -p "require('./package.json').version")"
+          if [[ "$version" != *-* ]]; then
+            echo "DIST_TAG=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          prerelease="${version#*-}"
+          case "$prerelease" in
+            alpha*) dist_tag="alpha" ;;
+            beta*) dist_tag="beta" ;;
+            rc*) dist_tag="rc" ;;
+            *)
+              echo "::error::Version '$version' has an unsupported prerelease; use alpha, beta or rc."
+              exit 1
+              ;;
+          esac
+          echo "DIST_TAG=$dist_tag" >> "$GITHUB_ENV"
+
       # First publish uses NPM_TOKEN because npm trusted publishing cannot
       # authenticate a package that does not exist yet. After the first successful
       # publish, configure the npm trusted publisher for this release workflow and
       # remove the NPM_TOKEN secret so publishing runs on OIDC with provenance.
-      - name: Publish to npm
+      # The two steps are mutually exclusive so the OIDC path never sends an empty
+      # NODE_AUTH_TOKEN, and neither step exports one on the tokenless path.
+      - name: Publish to npm with NPM_TOKEN
+        if: env.NPM_TOKEN != ''
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -140,25 +173,30 @@ jobs:
           name="$(node -p "require('./package.json').name")"
           version="$(node -p "require('./package.json').version")"
 
-          dist_tag=""
-          prerelease="${version#*-}"
-          case "$prerelease" in
-            alpha*) dist_tag="alpha" ;;
-            beta*) dist_tag="beta" ;;
-            rc*) dist_tag="rc" ;;
-          esac
-
-          publish_args=(--access public)
-          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off)."
+          publish_args=(--access public --ignore-scripts)
+          if [ -n "${DIST_TAG:-}" ]; then
+            publish_args+=(--tag "$DIST_TAG")
+            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off, dist-tag $DIST_TAG)"
           else
-            publish_args+=(--provenance)
-            echo "Publishing $name@$version with OIDC trusted publishing and provenance."
+            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off)"
           fi
 
-          if [ -n "$dist_tag" ]; then
-            publish_args+=(--tag "$dist_tag")
-            echo "Using prerelease dist-tag $dist_tag"
+          npm publish "${publish_args[@]}"
+
+      - name: Publish to npm with OIDC
+        if: env.NPM_TOKEN == ''
+        run: |
+          set -euo pipefail
+
+          name="$(node -p "require('./package.json').name")"
+          version="$(node -p "require('./package.json').version")"
+
+          publish_args=(--access public --ignore-scripts --provenance)
+          if [ -n "${DIST_TAG:-}" ]; then
+            publish_args+=(--tag "$DIST_TAG")
+            echo "Publishing $name@$version with OIDC trusted publishing and provenance (dist-tag $DIST_TAG)"
+          else
+            echo "Publishing $name@$version with OIDC trusted publishing and provenance"
           fi
 
           npm publish "${publish_args[@]}"
