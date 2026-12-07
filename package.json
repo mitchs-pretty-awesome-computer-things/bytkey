@@ -1,6 +1,6 @@
 {
   "name": "@mpact/bytkey",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Enable code redemption without storing your codes in advance",
   "license": "MIT",
   "repository": {

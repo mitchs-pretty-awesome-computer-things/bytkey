@@ -74,8 +74,6 @@ jobs:
     needs: version-guard
     runs-on: ubuntu-latest
     environment: publish
-    env:
-      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
     permissions:
       id-token: write
       contents: read
@@ -157,34 +155,11 @@ jobs:
           esac
           echo "DIST_TAG=$dist_tag" >> "$GITHUB_ENV"
 
-      # First publish uses NPM_TOKEN because npm trusted publishing cannot
-      # authenticate a package that does not exist yet. After the first successful
-      # publish, configure the npm trusted publisher for this release workflow and
-      # remove the NPM_TOKEN secret so publishing runs on OIDC with provenance.
-      # The two steps are mutually exclusive so the OIDC path never sends an empty
-      # NODE_AUTH_TOKEN, and neither step exports one on the tokenless path.
-      - name: Publish to npm with NPM_TOKEN
-        if: env.NPM_TOKEN != ''
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          name="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-
-          publish_args=(--access public --ignore-scripts)
-          if [ -n "${DIST_TAG:-}" ]; then
-            publish_args+=(--tag "$DIST_TAG")
-            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off, dist-tag $DIST_TAG)"
-          else
-            echo "Publishing $name@$version with NPM_TOKEN (bootstrap; provenance off)"
-          fi
-
-          npm publish "${publish_args[@]}"
-
+      # Publishes with npm OIDC trusted publishing only. The first release was
+      # bootstrapped with a registry token; that token is gone and the npm trusted
+      # publisher is configured for this workflow, so every publish runs on OIDC
+      # with provenance and no token is ever exported.
       - name: Publish to npm with OIDC
-        if: env.NPM_TOKEN == ''
         run: |
           set -euo pipefail
 
