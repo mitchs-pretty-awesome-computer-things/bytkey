@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Quality
+    uses: ./.github/workflows/quality.yml
+
+  tests:
+    name: Tests
+    uses: ./.github/workflows/tests.yml
+
+  ci:
+    name: CI
+    needs: [quality, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all gates passed
+        env:
+          QUALITY_RESULT: ${{ needs.quality.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+        run: |
+          set -euo pipefail
+
+          failed=0
+          if [ "$QUALITY_RESULT" != "success" ]; then
+            echo "::error::Quality gate result: $QUALITY_RESULT"
+            failed=1
+          fi
+          if [ "$TESTS_RESULT" != "success" ]; then
+            echo "::error::Tests gate result: $TESTS_RESULT"
+            failed=1
+          fi
+          exit "$failed"
